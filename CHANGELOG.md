@@ -33,9 +33,11 @@
   omitted. It happened with an `AlternatingProjections(tol = …)` looser than the default, and
   on the slowest panels at the default (units observed 7 periods each, 120 periods). With a
   loose `tol`, so did a regressor absorbed inside a split-panel half or among the controls of
-  a regression-adjustment LP-DiD (0.2.2 checked the full sample only). When a column is
-  nearly collinear or nearly absorbed, the sweeps now go on beyond `tol`; other fits do not
-  change.
+  a regression-adjustment LP-DiD (0.2.2 checked the full sample only). **A `tol` looser than
+  1e-12 no longer has an effect**: it gives the results of the default, and takes its time
+  (1.8 times that of `tol = 1e-4` on a panel of 1.1 million rows). When a column is nearly
+  collinear or nearly absorbed, the sweeps go on to 1e-14. Other fits at the default
+  tolerance do not change.
 - `firststage` with an endogenous regressor that the exogenous ones span: the Kleibergen–Paap
   F was computed on a round-off column (0.002 instead of 271.5 on a simulated panel). That
   regressor is left out of the first stage.

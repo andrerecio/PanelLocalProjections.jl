@@ -231,9 +231,8 @@ function _absorb_matrix!(A::AbstractMatrix{Float64}, fs::_FESample,
     return maxit, conv
 end
 
-# (tol, share): the sweeps of a design go on to `tol` when some column keeps at most `share`
-# of its variation net of the fixed effects and the other columns.
-const _ABSORB_STEPS = ((1e-12, 1e-2), (1e-14, 1e-8))
+const _DESIGN_TOL = 1e-12        # the loosest tolerance for a design
+const _DESIGN_TOL_TIGHT = 1e-14  # with a nearly absorbed or nearly collinear column
 
 """
     _absorb_design!(A, fs, method, w, raw) -> (sweeps, converged)
@@ -241,26 +240,26 @@ const _ABSORB_STEPS = ((1e-12, 1e-2), (1e-14, 1e-8))
 `_absorb_matrix!` of a design `A` = [y X], with `raw` the `_colstats` of X, accurate enough
 for the screens that follow. Whether the fixed effects absorb a column, or make it collinear
 with others, is read off what is left of it, down to a norm ratio of 1e-4 (`_ABSORBED_TOL`)
-and 1e-9 (`_RANK_TOL`). On a slowly mixing panel the error of the transformation is `tol`
-times a factor 1/(1 − ρ) that can exceed 1e3, so it can stop above that, at the default
-tolerance too: what is left of the fixed effects then passes for a regressor and gets an
-arbitrary coefficient. So the smaller the part of some column net of the others
-(`_minshare`), the further the sweeps go on from where they stopped, for the whole design
-(`_ABSORB_STEPS`). Nothing is done with one dimension (which is exact), nor for `OneSweep`
-(one pass by definition).
+and 1e-9 (`_RANK_TOL`). The error of the transformation is `tol` times a factor 1/(1 − ρ),
+which exceeds 1e3 on a slowly mixing panel: what is left of the fixed effects then passes
+for a regressor and gets an arbitrary coefficient. A design is therefore absorbed at
+`_DESIGN_TOL` when `tol` is looser, always: how much a loose transformation leaves of a
+column does not tell whether it is accurate, because the error is part of what is left. At
+that tolerance the error is small enough for the share left of each column (`_minshare`) to
+tell when the screens need more: at most 1e-8, and the sweeps go on from where they stopped
+to `_DESIGN_TOL_TIGHT`. One dimension is exact, and `OneSweep` is one pass by definition.
 """
 function _absorb_design!(A::Matrix{Float64}, fs::_FESample, method::AbsorptionMethod,
         w::Union{Nothing, Vector{Float64}}, raw::NamedTuple)
-    it, conv = _absorb_matrix!(A, fs, method, w)
-    (method isa AlternatingProjections && length(fs.codes) > 1) || return it, conv
-    for (tol, share) in _ABSORB_STEPS
-        (method.tol > tol && _minshare(view(A, :, 2:size(A, 2)), w, raw) <= share) ||
-            continue
-        more, conv = _absorb_matrix!(A, fs,
-            AlternatingProjections(tol, method.maxiter, method.accelerate), w)
-        it += more
-    end
-    return it, conv
+    (method isa AlternatingProjections && length(fs.codes) > 1) ||
+        return _absorb_matrix!(A, fs, method, w)
+    at(tol) = AlternatingProjections(min(method.tol, tol), method.maxiter,
+        method.accelerate)
+    it, conv = _absorb_matrix!(A, fs, at(_DESIGN_TOL), w)
+    (method.tol > _DESIGN_TOL_TIGHT &&
+     _minshare(view(A, :, 2:size(A, 2)), w, raw) <= 1e-8) || return it, conv
+    more, conv = _absorb_matrix!(A, fs, at(_DESIGN_TOL_TIGHT), w)
+    return it + more, conv
 end
 
 # The smallest share of its variation before the absorption (`raw.css`) that the fixed

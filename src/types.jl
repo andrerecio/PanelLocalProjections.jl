@@ -436,9 +436,11 @@ single dimension is demeaned exactly in one pass. Iteration stops when a sweep m
 element by more than `tol · max|v₁|`, where `v₁` is the column after its first sweep
 (which has removed its level): the rule does not depend on the units or the level of the
 data. On slowly mixing panels the remaining error can exceed the last step by a factor
-1/(1 − ρ), with ρ the convergence rate of the sweeps. When a regressor is nearly absorbed or
-nearly collinear, the sweeps go on beyond `tol`, so that which regressors are identified does
-not depend on it.
+1/(1 − ρ), with ρ the convergence rate of the sweeps.
+
+A `tol` looser than the default has no effect: which regressors are absorbed or collinear
+cannot be told from a less accurate transformation, so the sweeps go on to 1e-12 (to 1e-14
+when a regressor is nearly absorbed or nearly collinear).
 """
 struct AlternatingProjections <: AbsorptionMethod
     tol::Float64

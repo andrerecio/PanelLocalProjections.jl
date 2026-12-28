@@ -302,9 +302,19 @@ end
             @formula(ldiff(y) ~ firstdiff(D) + w + w2 + fe(t) + fe(id)), tol; estimator = did)
         @test coef(r, 0)[1] ≈ coef(refdid, 0)[1] rtol = 1e-5
     end
-    # the sweeps go on only when they are needed
-    f = @formula(leads(y) ~ x + w + fe(id) + fe(t))
-    @test fit(f, 1e-4).fits[1].iterations < fit(f, 1e-12).fits[1].iterations ÷ 4
+    # a looser `tol` is the default one
+    r = fit(@formula(leads(y) ~ x + w + fe(id) + fe(t)), 1e-4)
+    @test coef(r, 0) == coef(ref, 0) && r.fits[1].iterations == ref.fits[1].iterations
+    # two pairs of units that share the periods only through tiny weights: a sweep moves the
+    # contrast between the pairs by 4e-5 of its size, which a loose rule takes for
+    # convergence, with most of the contrast left in x2
+    p = (; id = repeat(1:4, inner = 2), t = repeat(1:2, 4), w = [1, 1e-5, 1, 1e-5, 1e-5, 1, 1e-5, 1],
+        x = [0.0, 1, 0, -1, 1, 0, -1, 0])
+    p = merge(p, (; x2 = 2 .* p.x .+ p.t .- (1 .+ (p.id .> 2)), y = p.x))
+    for tol in (1e-12, 1e-4, 1e-2)
+        @test_throws r"collinear with the other regressors" panellp(@formula(leads(y) ~ x + x2 + fe(id) + fe(t)), p;
+            id = :id, time = :t, horizon = 0, shock = "x", weights = :w, absorb = AlternatingProjections(tol = tol))
+    end
     # longer chains mix more slowly: the default tolerance alone is not enough either
     for N in (120, 160), seed in 1:5
         rng = StableRNG(seed)
