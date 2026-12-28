@@ -268,7 +268,8 @@ BSD-3 code, CC BY 4.0 data, local only).
   CHANGELOG, 0.2.2): a shock in a collinear set is `:singular` whatever the formula's
   order (`_shockspanned`); `ssc = :mss` with a negative factor gives a NaN variance
   (clipped only with `psd = :raw`); the absorbed-column screen re-absorbs nearly absorbed
-  columns at the default tolerance when `tol` is looser (`_recheck_absorbed!`)
+  columns at the default tolerance when `tol` is looser (`_recheck_absorbed!`, replaced by
+  `_absorb_design!` in 0.2.3)
 - [x] The fourth lens (black-box use and documentation) ran on 2026-11-18 (fuzzing against
   dummy-variable oracles, invariances, every docs code block, about 150 error-path probes):
   eight findings, fixed (see the CHANGELOG, 0.2.2). The two that matter are in LP-DiD's
@@ -282,7 +283,7 @@ BSD-3 code, CC BY 4.0 data, local only).
 - [x] Commit (93f0229; merged to `main` by PR #2, 3d31caf); released as v0.2.1
 
 ### Bugs found by the review of 2026-12-28 (code read in full, each finding reproduced)
-- [x] Eight fixes, unreleased (see the CHANGELOG), with regression tests in
+- [x] Eight fixes (1069e40, 89e2ee1; see the CHANGELOG, 0.2.3), with regression tests in
   `test/test_review_2026_12.jl` and two weighted two-way specifications added to
   `p7_general.do`: the PSD metric of weighted fits, unidentified covariates in
   regression-adjustment LP-DiD (`:unpredicted`), lags hidden behind a path term, the units

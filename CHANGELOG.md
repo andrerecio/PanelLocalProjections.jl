@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased: fixes of the review of 2026-12-28
+## 0.2.3 (2026-12-28): silent errors in estimates and standard errors
+
+Eight cases that gave a wrong or arbitrary number, in general without a warning, found by a
+review of the whole code. Each has a regression test (`test/test_review_2026_12.jl`).
 
 - `weights` with a two-way `Clustered` variance that is not positive semi-definite: the
   repair (`psd = :stata`, the default) used weighted standard deviations as its metric, so
@@ -13,9 +16,9 @@
   controls only), the covariate was dropped without a note and the **estimate depended on
   the order of the formula**. Such a horizon is now `:unpredicted`, NaN with a note that
   names the covariate; so is one with treated rows whose combination of fixed-effect levels
-  is not connected to the controls'. `compat = :lpdid` keeps the
-  command's behaviour, which is the old one. Covariates that are redundant everywhere are
-  still omitted, now with a note.
+  is not connected to the controls'. `compat = :lpdid` keeps the command's behaviour, which
+  is the old one. Covariates that are redundant everywhere are still omitted, now with a
+  note.
 - `LagAugmented` with a path term of a lagged variable, such as `leads(lags(y, 2:2))`:
   `F1.L2.y` equals `L1.y`, so the lag was taken as already present and was missing from the
   regressions where the path is not (h = 0): the **estimate** there, and `ICLags`' choice,
