@@ -229,7 +229,11 @@ Estimands and outcomes:
   regression adjustment (Section 4.1.1): the outcome model is fitted on the clean
   controls, and the estimate is the mean over the treated rows of the outcome less its
   prediction. A regression-adjustment fit reports the treatment coefficient only, and its
-  scores are its influence function: use `Clustered(:unit; ssc = :none)`.
+  scores are its influence function: use `Clustered(:unit; ssc = :none)`. A horizon whose
+  controls do not identify the prediction of the treated rows is `:unpredicted`, with a
+  NaN coefficient and a note: a covariate that is constant or collinear among the controls
+  (net of the fixed effects) but not among the treated rows, or treated rows whose
+  combination of fixed-effect levels is not connected to the controls'.
 - `pmd = k` or `:max`: the pre-mean-differenced version (Section 3.4), with the mean of
   y over t − k, …, t − 1 (all required), or over every earlier row of the unit, as the
   base period instead of y_{i,t−1}. With `nonabsorbing = L` the base must be clean as
@@ -237,10 +241,13 @@ Estimands and outcomes:
 
 `compat = :lpdid` reproduces the Stata command `lpdid` 1.1.0 where it departs from these
 rules (they agree on balanced panels without missing values whose units all start
-untreated): a period's controls in the weighted regression of `reweight` also count clean
-rows whose ΔD is undefined; switches are counted from the observed first differences only,
-so one hidden in a gap is not seen; and the first-treatment estimator keeps the rows where
-a unit treated from its first row switches off, with a regressor of −1.
+untreated, when the controls identify the outcome model): a period's controls in the
+weighted regression of `reweight` also count clean rows whose ΔD is undefined; switches are
+counted from the observed first differences only, so one hidden in a gap is not seen; the
+first-treatment estimator keeps the rows where a unit treated from its first row switches
+off, with a regressor of −1; and regression adjustment omits a covariate that the controls
+do not identify even when the treated rows need it, so that the estimate can depend on the
+order of the covariates.
 `reweight = :lpdid` is short for `reweight = true, compat = :lpdid`.
 
 See [`averageeffect`](@ref) and [`pretrendtest`](@ref).
@@ -430,6 +437,10 @@ element by more than `tol · max|v₁|`, where `v₁` is the column after its fi
 (which has removed its level): the rule does not depend on the units or the level of the
 data. On slowly mixing panels the remaining error can exceed the last step by a factor
 1/(1 − ρ), with ρ the convergence rate of the sweeps.
+
+A `tol` looser than the default has no effect: which regressors are absorbed or collinear
+cannot be told from a less accurate transformation, so the sweeps go on to 1e-12 (to 1e-14
+when a regressor is nearly absorbed or nearly collinear).
 """
 struct AlternatingProjections <: AbsorptionMethod
     tol::Float64
@@ -565,13 +576,18 @@ struct HorizonFit
     # :ok; :empty (no observations); :singular (a shock is absorbed by the fixed effects or
     # collinear in this horizon's sample); :spj_half_singular (a split-panel half is
     # rank-deficient); :underidentified (panel LP-IV: fewer excluded instruments than
-    # endogenous regressors left in this horizon's sample). Coefficients are NaN unless :ok.
+    # endogenous regressors left in this horizon's sample); :unpredicted (LP-DiD by
+    # regression adjustment: the clean controls do not identify the prediction of the
+    # treated rows). Coefficients are NaN unless :ok.
     status::Symbol
     coef::Vector{Float64}     # NaN for omitted coefficients
     keep::BitVector           # coefficient estimated (not omitted)
-    absorbed::BitVector       # omitted because the fixed effects (or the constant) absorb it
+    # omitted because the fixed effects (or the constant) absorb it; the columns to blame
+    # with :spj_half_singular and :unpredicted
+    absorbed::BitVector
     bread::Matrix{Float64}    # (D'D)⁻¹ on the kept coefficients, NaN elsewhere
-    # sd (n − 1) of the raw regressors in the sample, floored at 1e-3; 1 for the intercept
+    # unweighted sd (n − 1) of the raw regressors in the sample, floored at 1e-3; 1 for the
+    # intercept
     xsd::Vector{Float64}
     esample::BitVector        # estimation sample over data rows
     timepresent::BitVector    # calendar periods (pmin:pmax) present in the sample
@@ -579,7 +595,9 @@ struct HorizonFit
     scores::ScoreStats
     iterations::Int           # absorption sweeps (0 without FE)
     converged::Bool
-    active::BitVector         # columns in this horizon's regression (LagAugmented: p(h) lags)
+    # columns in this horizon's regression (LagAugmented: p(h) lags; LP-DiD by regression
+    # adjustment: the treatment, and the covariates its outcome model omits as collinear)
+    active::BitVector
     nlags::Int                # lags added by LagAugmented (0 otherwise)
     # one per kept coefficient that owns a synthetic regression (`PanelDesign.owner`), rows
     # = periods of `timepresent`
@@ -695,8 +713,8 @@ their intersection (e.g. `(:sic3, :quarter)`).
 `psd` repairs a two-way variance that is not positive semi-definite by clipping its
 negative eigenvalues to zero:
 - `:stata` (or `true`, the default for two dimensions) clips in the metric scaled by the
-  standard deviations of the raw regressors (floored at 1e-3), as `reghdfe` and `xtlp`
-  do. With an intercept, the slopes are clipped on their own and the intercept enters
+  standard deviations of the raw regressors (unweighted, floored at 1e-3), as `reghdfe`
+  and `xtlp` do. With an intercept, the slopes are clipped on their own and the intercept enters
   the metric with scale 1, as in `reghdfe`.
 - `:raw` clips V itself, as the Mei–Sheng–Shi code with `eigens = T` and `fixest`'s
   default `vcov_fix = TRUE` (which floors the eigenvalues at 1e-16 instead of 0).

@@ -80,4 +80,12 @@ the pooled estimates, `aggregate_average` and `pretrend_test`.
    round-off, regression adjustment (0, 0). Here the coefficient is round-off as well, and
    `pretrendtest` leaves those horizons out, as the command does.
 
+12. **Regression adjustment omits covariates that the controls do not identify.** With `rw
+   controls(x x2)`, when `x2` is collinear with `x` among the clean controls but not among
+   the treated rows, the outcome model drops one of the two and predicts the treated rows
+   without it. The estimate then depends on the order: on a simulated panel (60 units, 20
+   periods) `tau0` is 0.4348 with `controls(x x2)` and 0.4588 with `controls(x2 x)`. A
+   covariate that is constant among the controls is dropped in the same way. `LPDiD`
+   returns `NaN` with a note; `compat = :lpdid` reproduces the command.
+
 Not compared: the wild bootstrap (`bootstrap()`), which is not implemented.

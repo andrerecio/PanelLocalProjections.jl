@@ -102,9 +102,15 @@ included.
   coefficient only, and stores its influence function as the score, so the variance of
   the estimator is `Clustered(:unit; ssc = :none)`, with normal critical values (as
   `lpdid`). A treated row whose period (or other fixed-effect level, or value of a
-  two-valued covariate) has no control row cannot be predicted and is left out. With
-  several fixed-effect dimensions the prediction also needs the row's combination of
-  levels to be connected to the controls', as any two-way prediction does.
+  two-valued covariate) has no control row cannot be predicted and is left out.
+
+  The controls must identify the prediction. They do not when a covariate is constant or
+  collinear among them, net of the fixed effects, but not among the treated rows (its
+  coefficient is then arbitrary, and with it the estimate), nor when, with several
+  fixed-effect dimensions, a treated row's combination of levels is not connected to the
+  controls'. The horizon is then `:unpredicted`, with a `NaN` coefficient and a note that
+  names the covariates (also when it is every horizon). A covariate that is redundant in
+  the treated rows as well changes no prediction: it is omitted, with a note.
 - The time effects may be group × time effects, `fe(region) & fe(t)` (comparisons within a
   region and period); `reweight = true` is then regression adjustment as well.
 - `compat = :lpdid` applies the command's own rules where they differ from the ones on
@@ -145,15 +151,16 @@ implemented.
 
 ## Reproducing `lpdid`
 
-On a balanced panel without missing values whose units all start untreated, the rules
-above are the command's. Otherwise they differ in three places, and `compat = :lpdid`
-switches to the command's:
+The rules above differ from the command's in four places, and `compat = :lpdid` switches to
+the command's. The first three do not matter on a balanced panel without missing values
+whose units all start untreated:
 
 | | `LPDiD(...)` | `compat = :lpdid` (`lpdid` 1.1.0) |
 |---|---|---|
 | controls of a period in the weighted regression of `reweight` | the rows of the regression | also clean rows whose ``\Delta D`` is undefined, which the regression drops |
 | switches, for `control = :notyet`, `firsttreat` and the check of an absorbing treatment | changes between consecutive observed values | the observed first differences: a switch in a gap is not seen |
 | first treatment with not-yet- or never-treated controls | rows where the treatment switches off are left out | kept, with a regressor of −1, for a unit treated from its first row |
+| regression adjustment with a covariate that the controls do not identify and the treated rows need | `NaN`, with a note | the covariate is omitted: with collinear covariates the estimate depends on their order |
 
 `reweight = :lpdid` (from 0.2.1) is short for `reweight = true, compat = :lpdid`. The
 [audit page](../audit/lpdid.md) has the details and the size of the differences.

@@ -68,9 +68,11 @@ period makes them undefined, and rows where the response or any regressor is und
 (missing, `NaN`, or a missing input of a function term) leave that horizon's sample.
 
 Horizons without observations, horizons where the shock is absorbed by the fixed effects
-or collinear in the horizon's sample (status `:singular`), omitted regressors and
+or collinear in the horizon's sample (status `:singular`) or not identified for another
+reason (`:underidentified`, `:spj_half_singular`, `:unpredicted`), omitted regressors and
 non-convergence are reported in one warning each per call, and their coefficients are
-NaN; it is an error when no horizon identifies the shock.
+NaN; it is an error when no horizon identifies the shock (but not for `:unpredicted`, which
+is NaN with its warning also at every horizon).
 """
 function panellp(f::StatsModels.FormulaTerm, data; id::Symbol, time::Symbol, horizon,
         estimator::PanelLPEstimator = WithinFE(), shock = nothing, frequency = nothing,
@@ -117,7 +119,7 @@ function panellp(f::StatsModels.FormulaTerm, data; id::Symbol, time::Symbol, hor
         fits = _estimate(est, d, ctx, horizons, masks, singletons, absorb)
         window = 1:0
     end
-    estimator isa LPDiD && !any(f -> f.status === :ok, fits) &&
+    estimator isa LPDiD && !any(f -> f.status in (:ok, :unpredicted), fits) &&
         !all(f -> f.status === :empty, fits) &&
         throw(ArgumentError(
             "LP-DiD: no horizon has both rows entering treatment and clean controls in " *
@@ -272,13 +274,15 @@ function _estimate(est::PanelLPEstimator, d::PanelDesign, ctx::_EvalContext,
     return fits
 end
 
-# An error when no horizon has observations, or when the shock is identified at none.
+# An error when no horizon has observations, or when the shock is identified at none. An
+# :unpredicted horizon is not one: LP-DiD returns NaN there, with a note, also when it is
+# every horizon.
 function _check_identified(fits::Vector{HorizonFit}, d::PanelDesign, time::Symbol)
     all(f -> f.status === :empty, fits) && throw(ArgumentError(
         "no horizon has observations: at every row the response or a regressor is " *
         "undefined, or only singletons are left (check `horizon`, `subset`, the lags and " *
         "missing values)"))
-    any(f -> f.status === :ok, fits) && return nothing
+    any(f -> f.status in (:ok, :unpredicted), fits) && return nothing
     any(f -> f.status === :spj_half_singular, fits) && throw(ArgumentError(
         "no horizon can be estimated: at every horizon the shock is not identified or a " *
         "split-panel half is rank-deficient ($(_halfcause(fits, d.coefnames)))"))
@@ -315,6 +319,21 @@ function _halfcause(fits::Vector{HorizonFit}, coefnames::Vector{String})
     allabs = any(f -> any(f.keep) && all(f.absorbed[f.keep]), hf)
     return "$(join(names, ", ")) absorbed by the fixed effects inside a half" *
            (allabs ? ": too few periods per unit?" : "")
+end
+
+# Why the controls of a regression adjustment do not predict the treated rows: covariates
+# (marked in the fits' `absorbed`), or fixed-effect levels.
+function _unpredictedcause(fits::Vector{HorizonFit}, coefnames::Vector{String})
+    uf = [f for f in fits if f.status === :unpredicted]
+    names = unique(coefnames[j] for f in uf for j in findall(f.absorbed))
+    parts = String[]
+    isempty(names) || push!(parts,
+        "$(join(names, ", ")): constant or collinear among the controls, net of the fixed " *
+        "effects, but not among the treated rows")
+    any(f -> !any(f.absorbed), uf) && push!(parts,
+        "treated rows whose combination of fixed-effect levels is not connected to the " *
+        "controls'")
+    return join(parts, "; ")
 end
 
 # "0–3, 5, 7–9"
@@ -358,6 +377,10 @@ function _fitnotes(r::PanelLocalProjection)
     isempty(h) || push!(notes,
         "a split-panel half is rank-deficient at h = $(_hlist(h)) " *
         "($(_halfcause(r.fits, r.coefnames))); coefficients are NaN")
+    h = hs(f -> f.status === :unpredicted)
+    isempty(h) || push!(notes,
+        "the clean controls do not identify the prediction of the treated rows at " *
+        "h = $(_hlist(h)) ($(_unpredictedcause(r.fits, r.coefnames))); coefficients are NaN")
     absorbed = (f, j) -> f.absorbed[j]
     # a lag LagAugmented added that the other regressors span is redundant, not omitted
     collinear = (f, j) -> f.active[j] && !f.keep[j] && !f.absorbed[j] && r.addedlag[j] == 0

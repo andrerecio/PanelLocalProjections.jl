@@ -264,7 +264,7 @@ reports as (0, missing) and `panellp` as a zero coefficient with a zero standard
 pre-treatment difference spanned by the lagged outcomes is zero by construction in both.
 The wild bootstrap is not compared (not implemented).
 
-**General additions**: `crosscheck/stata/p7_general.do` → `p7_general.csv` (112 rows).
+**General additions**: `crosscheck/stata/p7_general.do` → `p7_general.csv` (120 rows).
 
 | Reference command (Stata `xtset id t`) | `panellp` | `vcov` spec | Agreement |
 |---|---|---|---|
@@ -273,6 +273,7 @@ The wild bootstrap is not compared (not implemented).
 | `reghdfe Δ_h y x F(1/2).x, …` | `leads(x, 1:2)` | `Clustered(:unit)` | as above |
 | `ivreg2 Δ_h y (sffr = smp) L.sffr [F(1/h).sffr] w i.id i.t`, no option / `small`, h = −2..4; `fx_lpiv`, `fx_lpiv_unbal` | `ldiff(y) ~ (s & ffr ~ s & mp) + lags(s & ffr, 1) + leads(s & ffr) + w + fe(id) + fe(t)`, `singletons = :keep` | `Homoskedastic(ssc = :none)` / `Homoskedastic()`; `e(cdf)` is `firststage(r).cdF` | b, se and F 6e-15 |
 | `reghdfe Fy x L.y [pweight = w], absorb(id t) vce(robust \| cluster id \| cluster st)`; `absorb(t)`; `regress … [pweight = w], vce(cluster id)`; `fx_lpdid_unbal` | `weights = :w` | `Robust()`, `Clustered(:unit \| :st)` | b 5e-15, se 2e-11 |
+| `reghdfe Fy x L(1/2).y L(1/3).x [pweight = w], absorb(id t) vce(cluster id t \| cluster st t)`, not positive semi-definite at most horizons | `weights = :w`, `clusters = (:st,)` | `Clustered(:unit \| :st, :time)` | within the test tolerance (b 1e-10, se 1e-9) |
 | `reghdfe … [aweight = w], vce(unadjusted)` | `weights = :w` | `Homoskedastic()` | as above |
 | `ivreghdfe Fy (x = L.x) [pweight = w], absorb(id t) robust` | `(x ~ lags(x, 1))`, `weights = :w` | `Robust()` | as above |
 | `reghdfe ȳ x L(1/2).x, absorb(id t) vce(cluster id)`, ȳ the mean of Δ_h y over h = 0..3 (and over −3..−2) | `pooled = true`, `horizon = 0:3` (`-3:-2`) | `Clustered(:unit)` | within the test tolerance (b 1e-10, se 1e-9) |

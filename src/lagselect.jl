@@ -58,7 +58,9 @@ end
 The design with lags 1:pmax of the outcome (`_lagvar`) and of every shock column
 appended, named `L1.y`, `L1.(s & X)`, … (`lagorder` = the lag). A lag already among the
 regressors, whatever its name (e.g. `s & L1.X` for the lag of the shock `s & L0.X`), is not
-added again. The lag of an aggregate series times an exposure lags both.
+added again. The leads of a path term do not count: they are not in the regression of every
+horizon (`F1.L2.y` is `L1.y`, at h ≥ 1 only); where both are, the added lag gives way. The
+lag of an aggregate series times an exposure lags both.
 
 Panel LP-IV (Almuzara & Sancibrián 2026, §3.4): the lags of an endogenous shock are
 endogenous, and for each lag ℓ of an endogenous shock that is added, lag ℓ of every excluded
@@ -88,7 +90,7 @@ function _with_lags(d::PanelDesign, ctx::_EvalContext, pmax::Int)
         (lname in d.coefnames || lname in names) && continue
         shift = _shift(d.pidx, -l)
         x = v(l)
-        (any(j -> _samecol(x, view(d.X, :, j)), axes(d.X, 2)) ||
+        (any(j -> d.leadorder[j] == 0 && _samecol(x, view(d.X, :, j)), axes(d.X, 2)) ||
          any(c -> _samecol(x, c), cols)) && continue
         push!(cols, x)
         push!(names, lname)

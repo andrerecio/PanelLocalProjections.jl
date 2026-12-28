@@ -82,7 +82,7 @@ Gelbach & Miller 2011):
 
 | `psd` | clipping | as in |
 |---|---|---|
-| `:stata` (default for two dimensions) | on ``S V S``, with ``S`` the diagonal of the raw regressors' standard deviations, floored at 1e-3. With an intercept, the slope block is clipped on its own and the intercept enters with scale 1 | `reghdfe` and `xtlp` |
+| `:stata` (default for two dimensions) | on ``S V S``, with ``S`` the diagonal of the raw regressors' standard deviations (unweighted, also with `weights`), floored at 1e-3. With an intercept, the slope block is clipped on its own and the intercept enters with scale 1 | `reghdfe` and `xtlp` |
 | `:raw` | on ``V`` itself | the Mei–Sheng–Shi code, `eigens = T`; fixest's default `vcov_fix = TRUE` (which floors eigenvalues at 1e-16) |
 | `:none` | none | fixest with `vcov_fix = FALSE` |
 

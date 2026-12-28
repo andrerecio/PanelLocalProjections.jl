@@ -55,9 +55,10 @@ function _within_fit(d::PanelDesign, y::Vector{Float64}, mask::BitVector,
     # every row scaled by √w, so that the rest (2SLS, residuals, scores) is unweighted
     wr = isempty(weights) ? nothing : weights[rows]
     rawall = _colstats(view(A, :, 2:size(A, 2)), wr)
-    raw = (; rawall.n, css = rawall.css[1:nc], ss = rawall.ss[1:nc])
+    raw = (; rawall.n, css = rawall.css[1:nc], ss = rawall.ss[1:nc],
+        ucss = rawall.ucss[1:nc])
     fs = _fe_sample(d.fe, rows)
-    it, conv = _absorb_matrix!(A, fs, absorb, wr)
+    it, conv = _absorb_design!(A, fs, absorb, wr, rawall)
     wr === nothing || (A .*= sqrt.(wr))
     yt = A[:, 1]
     hasfe = !isempty(d.fe)
@@ -66,7 +67,6 @@ function _within_fit(d::PanelDesign, y::Vector{Float64}, mask::BitVector,
     added = Int[k for (k, j) in enumerate(cols) if d.lagorder[j] > 0]
     Xt = view(A, :, 2:(1 + nc))
     absall = _absorbed_cols(view(A, :, 2:size(A, 2)), rawall, hasfe, d.intercept)
-    hasfe && _recheck_absorbed!(absall, A, d, rows, cols, zcols, rawall, fs, absorb, wr)
     xabs = absall[1:nc]
     K = length(d.coefnames)
     instkeep = falses(size(d.Z, 2))
@@ -82,7 +82,8 @@ function _within_fit(d::PanelDesign, y::Vector{Float64}, mask::BitVector,
         Q, zk, rE = _firststage_basis(view(A, :, 2:size(A, 2)), ex, nc .+ zi)
         instkeep[zcols[zi]] = zk
         Xen = A[:, 1 .+ en]
-        if count(zk) < length(en) || !_identified(Q, rE, Xen)
+        Y, free = _offspan(Q, rE, Xen)
+        if count(zk) < length(en) || !_identified(Q, rE, Y)
             keep = falses(K)
             absorbed = falses(K)
             absorbed[cols] = xabs
@@ -90,8 +91,13 @@ function _within_fit(d::PanelDesign, y::Vector{Float64}, mask::BitVector,
                 status = :underidentified, rows, Xk = view(A, :, 2:1), yt, fs,
                 xsd = fill(NaN, K), iterations = it, converged = conv, instkeep, first = fst)
         end
-        fsr = _firststage_stats(view(A, :, 2:size(A, 2)), Q, rE, Xen, nc .+ zi[zk])
-        fst = (; endo = cols[en], inst = zcols[zi[zk]], fsr.coef, fsr.zz, fsr.yy, fsr.U)
+        # an endogenous column that the exogenous ones span has no first stage: net of them
+        # it is round-off, from which the diagnostics would be arbitrary numbers
+        if !isempty(free)
+            fsr = _firststage_stats(view(A, :, 2:size(A, 2)), Q, rE, Y, nc .+ zi[zk])
+            fst = (; endo = cols[en[free]], inst = zcols[zi[zk]], fsr.coef, fsr.zz,
+                fsr.yy, fsr.U)
+        end
         A[:, 1 .+ en] = Q * (Q' * Xen)
     end
     o = _ols(Xt, yt, raw, hasfe, d.intercept, shocks, added; absorbed = xabs)
@@ -119,49 +125,19 @@ function _within_fit(d::PanelDesign, y::Vector{Float64}, mask::BitVector,
         converged = conv, instkeep, first = fst)
 end
 
-const _DEFAULT_ABSORB_TOL = 1e-12
-
-# The absorbed-column screen (‖x̃‖² ≤ 1e-8 ‖x − x̄‖²) needs the within transformation to
-# be accurate well below a norm ratio of 1e-4. With a looser `tol` than the default, on a
-# slowly mixing panel the transformation can stop above it, and a column that the fixed
-# effects absorb would pass the screen and get an arbitrary coefficient. The columns that
-# are mostly absorbed (within share below 1e-2) are therefore transformed again at the
-# default tolerance and screened on that. Nothing is done at the default tolerance, nor
-# for `OneSweep`, which is one pass by definition.
-function _recheck_absorbed!(absall::BitVector, A::Matrix{Float64}, d::PanelDesign,
-        rows::Vector{Int}, cols::Vector{Int}, zcols::Vector{Int}, rawall::NamedTuple,
-        fs::_FESample, absorb::AbsorptionMethod, wr::Union{Nothing, Vector{Float64}})
-    (absorb isa AlternatingProjections && absorb.tol > _DEFAULT_ABSORB_TOL) ||
-        return absall
-    tight = AlternatingProjections(_DEFAULT_ABSORB_TOL, absorb.maxiter, absorb.accelerate)
-    nc = length(cols)
-    for c in eachindex(absall)
-        absall[c] && continue
-        css = rawall.css[c]
-        sum(abs2, view(A, :, c + 1)) <= 1e-2 * css || continue
-        v = c <= nc ? d.X[rows, cols[c]] : d.Z[rows, zcols[c - nc]]
-        V = reshape(v, :, 1)
-        _absorb_matrix!(V, fs, tight, wr)
-        ss = wr === nothing ? sum(abs2, v) : LinearAlgebra.dot(wr, abs2.(v))
-        ss <= _ABSORBED_TOL * css && (absall[c] = true)
-    end
-    return absall
-end
-
 """
-    _firststage_stats(M, Q, rE, Xen, zc) -> NamedTuple
+    _firststage_stats(M, Q, rE, Y, zc) -> NamedTuple
 
-The first stage of 2SLS for the diagnostics of `firststage`: the endogenous columns `Xen`
-and the instruments (columns `zc` of `M`), both net of the exogenous columns (the first
-`rE` columns of the basis `Q`), the coefficients Π̂ of the regressions of the former on the
-latter, the cross-products, and the scores z̃ v̂_k (k outer).
+The first stage of 2SLS for the diagnostics of `firststage`: from the endogenous columns
+net of the exogenous ones, `Y` (`_offspan`), and the instruments (columns `zc` of `M`),
+made net of them here (the first `rE` columns of the basis `Q`), the coefficients Π̂ of the
+regressions of the former on the latter, the cross-products, and the scores z̃ v̂_k (k outer).
 """
 function _firststage_stats(M::AbstractMatrix{Float64}, Q::Matrix{Float64}, rE::Int,
-        Xen::Matrix{Float64}, zc::Vector{Int})
+        Y::Matrix{Float64}, zc::Vector{Int})
     QE = view(Q, :, 1:rE)
     Z = M[:, zc]
     Z .-= QE * (QE' * Z)
-    Y = Xen .- QE * (QE' * Xen)
     zz = Z' * Z
     coef = zz \ (Z' * Y)
     V = Y .- Z * coef
@@ -214,27 +190,38 @@ function _firststage_basis(M::AbstractMatrix{Float64}, ex::Vector{Int}, zi::Vect
 end
 
 """
-    _identified(Q, rE, X) -> Bool
+    _offspan(Q, rE, X) -> (Y, free)
 
-Whether the instruments identify the endogenous columns `X` (within-transformed): the
-parts of the columns off the exogenous span (the first `rE` columns of the first-stage
-basis `Q`) that the instruments (its other columns) predict have full column rank. A
-column whose part predicted by the instruments is round-off, a partial R² of the first
-stage at most `_ABSORBED_TOL` (the absorbed-column screen's tolerance), is not
-identified; nor are columns whose predicted parts are collinear. Its fitted value would
-otherwise be round-off rescaled into an arbitrary coefficient. Columns spanned by the
-exogenous regressors are left to the collinearity screen of `_ols`.
+The endogenous columns `X` (within-transformed) that the exogenous ones, the first `rE`
+columns of the first-stage basis `Q`, do not span (`free`: norm ratio above that of the
+absorbed-column screen), and their parts off that span. The others are left to the
+collinearity screen of `_ols`.
 """
-function _identified(Q::Matrix{Float64}, rE::Int, X::Matrix{Float64})
+function _offspan(Q::Matrix{Float64}, rE::Int, X::Matrix{Float64})
     QE = view(Q, :, 1:rE)
-    QZ = view(Q, :, (rE + 1):size(Q, 2))
     R = X .- QE * (QE' * X)
-    cols = [c
-            for c in axes(X, 2)
-            if sum(abs2, view(R, :, c)) > _ABSORBED_TOL * sum(abs2, view(X, :, c))]
-    isempty(cols) && return true
-    size(QZ, 2) >= length(cols) || return false
-    G = QZ' * _unitcols!(R[:, cols])
+    free = Int[c
+               for c in axes(X, 2)
+               if sum(abs2, view(R, :, c)) > _ABSORBED_TOL * sum(abs2, view(X, :, c))]
+    return R[:, free], free
+end
+
+"""
+    _identified(Q, rE, Y) -> Bool
+
+Whether the instruments identify the endogenous columns, `Y` their parts off the exogenous
+span (`_offspan`): the parts of `Y` that the instruments (the columns of the first-stage
+basis `Q` after the first `rE`) predict have full column rank. A column whose part
+predicted by the instruments is round-off, a partial R² of the first stage at most
+`_ABSORBED_TOL` (the absorbed-column screen's tolerance), is not identified; nor are
+columns whose predicted parts are collinear. Its fitted value would otherwise be round-off
+rescaled into an arbitrary coefficient.
+"""
+function _identified(Q::Matrix{Float64}, rE::Int, Y::Matrix{Float64})
+    size(Y, 2) == 0 && return true
+    QZ = view(Q, :, (rE + 1):size(Q, 2))
+    size(QZ, 2) >= size(Y, 2) || return false
+    G = QZ' * _unitcols!(copy(Y))
     return minimum(LinearAlgebra.svdvals(G)) > sqrt(_ABSORBED_TOL)
 end
 
@@ -269,11 +256,13 @@ function _dofinfo(d::PanelDesign, rows::Vector{Int}, fs::_FESample, k::Int,
 end
 
 # Standard deviations (n − 1) of the raw regressors, floored at 1e-3: the metric in which
-# reghdfe and xtlp clip negative eigenvalues of a multi-way variance. The intercept enters
-# with scale 1, as `_cons` in reghdfe (reghdfe.mata, `stdev_x = stdev_x, 1`).
+# reghdfe and xtlp clip negative eigenvalues of a multi-way variance. Unweighted, also in a
+# weighted regression, as in reghdfe (reghdfe.mata, `standardize_data`), so that the metric
+# does not depend on the scale of the weights. The intercept enters with scale 1, as
+# `_cons` in reghdfe (reghdfe.mata, `stdev_x = stdev_x, 1`).
 function _xsd(raw::NamedTuple, intercept::Bool)
     n = raw.n
-    sd = [n > 1 ? max(sqrt(css / (n - 1)), 1e-3) : 1e-3 for css in raw.css]
+    sd = [n > 1 ? max(sqrt(css / (n - 1)), 1e-3) : 1e-3 for css in raw.ucss]
     intercept && (sd[1] = 1.0)
     return sd
 end
@@ -369,22 +358,36 @@ function _shockweights(d::PanelDesign, j::Int, rows::Vector{Int},
     for (c, l) in enumerate(others)
         A[:, c + 1] = view(d.exposures[l], rows)
     end
-    isempty(d.timefe) ||
-        _absorb_matrix!(A, _fe_sample(d.fe[d.timefe], rows), AlternatingProjections())
-    w = A[:, 1]
     per = view(d.pidx.period, rows)
+    if !isempty(d.timefe)
+        _absorb_matrix!(A, _fe_sample(d.fe[d.timefe], rows), AlternatingProjections())
+        # an exposure that the fixed effects absorb within a period is round-off there,
+        # which `_projresid!` would rescale into a direction to residualise on
+        for (c, l) in enumerate(others)
+            _zeroroundoff!(view(A, :, c + 1), view(d.exposures[l], rows), per, d.pidx)
+        end
+    end
+    w = A[:, 1]
     isempty(others) || _perperiod_resid!(w, view(A, :, 2:size(A, 2)), per)
-    ss = zeros(nspan(d.pidx), 2)
-    for i in eachindex(w, e)
-        k = per[i] - d.pidx.pmin + 1
-        ss[k, 1] += w[i]^2
-        ss[k, 2] += e[i]^2
-    end
-    for i in eachindex(w)
-        k = per[i] - d.pidx.pmin + 1
-        ss[k, 1] <= 1e-20 * ss[k, 2] && (w[i] = 0.0)
-    end
+    _zeroroundoff!(w, e, per, d.pidx)
     return w, e
+end
+
+# v, a residualised version of `raw`, set to exactly zero in the periods (`per`) where it is
+# round-off: a sum of squares at most 1e-20 of the raw one's.
+function _zeroroundoff!(v::AbstractVector{Float64}, raw::AbstractVector{Float64},
+        per::AbstractVector{<:Integer}, pidx::PanelIndex)
+    ss = zeros(nspan(pidx), 2)
+    for i in eachindex(v, raw)
+        k = per[i] - pidx.pmin + 1
+        ss[k, 1] += v[i]^2
+        ss[k, 2] += raw[i]^2
+    end
+    for i in eachindex(v)
+        k = per[i] - pidx.pmin + 1
+        ss[k, 1] <= 1e-20 * ss[k, 2] && (v[i] = 0.0)
+    end
+    return v
 end
 
 # w minus its projection on the columns of Z, period by period (`per`).
@@ -546,12 +549,13 @@ function _fit_horizon(est::SplitPanelJackknife, d::PanelDesign, h::Int,
         rk = w.rows[sel]
         Xr = d.X[rk, kidx]
         A = hcat(y[rk], Xr)
-        it, conv = _absorb_matrix!(A, _fe_sample(d.fe, rk), absorb)
+        raw = _colstats(Xr)
+        it, conv = _absorb_design!(A, _fe_sample(d.fe, rk), absorb, nothing, raw)
         iterations = max(iterations, it)
         converged &= conv
         # a regressor absorbed by the half's own fixed effects leaves a round-off column
         # that rescaling would turn into an arbitrary coefficient: the half is singular
-        ab = _absorbed_cols(view(A, :, 2:size(A, 2)), Xr, true, false)
+        ab = _absorbed_cols(view(A, :, 2:size(A, 2)), raw, true, false)
         θk = any(ab) ? nothing : _half_ols(A[:, 2:end], A[:, 1])
         if θk === nothing
             # the fit's `absorbed` marks the kept columns absorbed inside the half
@@ -640,11 +644,12 @@ _collags(t::FirstDiffTerm) = _collags(t.term)
 
 # Whether some regressor equals shock column j one period earlier, on the rows where both
 # are defined: the shock's first lag, however it is written (`lags(s, 1)`, `lags(s, 0:1)`,
-# `lags(firstdiff(s), 1)`, a pre-built column, …).
+# `lags(firstdiff(s), 1)`, a pre-built column, …). Not the lead of a path term, which is not
+# in the regression of every horizon.
 function _haslag(d::PanelDesign, j::Int)
     xl = _gather(d.X[:, j], _shift(d.pidx, -1))
     for k in axes(d.X, 2)
-        k == j && continue
+        (k == j || d.leadorder[k] > 0) && continue
         x = view(d.X, :, k)
         both = 0
         same = true

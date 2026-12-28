@@ -181,7 +181,7 @@ end
     lines = readlines(joinpath(FIX, "stata", "p7_general.csv"))
     hdr = Tuple(Symbol.(split(lines[1], ",")))
     ref = [NamedTuple{hdr}(Tuple(strip.(split(l, ",")))) for l in lines[2:end]]
-    @test length(ref) == 112
+    @test length(ref) == 120
     data(ds) = read_csv(joinpath(FIX, "synthetic", "$ds.csv"))
     function check(r, cv, x; term = r.shocks[1], dfcheck = true)
         h = parse(Int, x.h)
@@ -251,6 +251,17 @@ end
         rows = sel("fx_lpdid_unbal", spec)
         @test length(rows) == 4
         foreach(x -> check(r, cv, x; term = "x"), rows)
+    end
+    # two-way clustered, not positive semi-definite: reghdfe repairs it in the metric of the
+    # unweighted standard deviations
+    rl = panellp(@formula(leads(y) ~ x + lags(y, 1:2) + lags(x, 1:3) + fe(id) + fe(t)), d;
+        clusters = (:st,), kw...)
+    for (spec, v) in (("pw_cl_id_t", Clustered(:unit, :time)), ("pw_cl_st_t", Clustered(:st, :time)))
+        cv = vcov(v, rl)
+        @test count(i -> i.psdfixed, cv.info) >= 2
+        rows = sel("fx_lpdid_unbal", spec)
+        @test length(rows) == 4
+        foreach(x -> check(rl, cv, x; term = "x"), rows)
     end
 
     # D. pooled fits

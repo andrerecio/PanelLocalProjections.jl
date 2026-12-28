@@ -231,8 +231,57 @@ function _absorb_matrix!(A::AbstractMatrix{Float64}, fs::_FESample,
     return maxit, conv
 end
 
-# Connected components of the bipartite graph linking the groups of two dimensions.
-function _components(a::Vector{Int32}, b::Vector{Int32}, La::Int, Lb::Int)
+const _DESIGN_TOL = 1e-12        # the loosest tolerance for a design
+const _DESIGN_TOL_TIGHT = 1e-14  # with a nearly absorbed or nearly collinear column
+
+"""
+    _absorb_design!(A, fs, method, w, raw) -> (sweeps, converged)
+
+`_absorb_matrix!` of a design `A` = [y X], with `raw` the `_colstats` of X, accurate enough
+for the screens that follow. Whether the fixed effects absorb a column, or make it collinear
+with others, is read off what is left of it, down to a norm ratio of 1e-4 (`_ABSORBED_TOL`)
+and 1e-9 (`_RANK_TOL`). The error of the transformation is `tol` times a factor 1/(1 − ρ),
+which exceeds 1e3 on a slowly mixing panel: what is left of the fixed effects then passes
+for a regressor and gets an arbitrary coefficient. A design is therefore absorbed at
+`_DESIGN_TOL` when `tol` is looser, always: how much a loose transformation leaves of a
+column does not tell whether it is accurate, because the error is part of what is left. At
+that tolerance the error is small enough for the share left of each column (`_minshare`) to
+tell when the screens need more: at most 1e-8, and the sweeps go on from where they stopped
+to `_DESIGN_TOL_TIGHT`. One dimension is exact, and `OneSweep` is one pass by definition.
+"""
+function _absorb_design!(A::Matrix{Float64}, fs::_FESample, method::AbsorptionMethod,
+        w::Union{Nothing, Vector{Float64}}, raw::NamedTuple)
+    (method isa AlternatingProjections && length(fs.codes) > 1) ||
+        return _absorb_matrix!(A, fs, method, w)
+    at(tol) = AlternatingProjections(min(method.tol, tol), method.maxiter,
+        method.accelerate)
+    it, conv = _absorb_matrix!(A, fs, at(_DESIGN_TOL), w)
+    (method.tol > _DESIGN_TOL_TIGHT &&
+     _minshare(view(A, :, 2:size(A, 2)), w, raw) <= 1e-8) || return it, conv
+    more, conv = _absorb_matrix!(A, fs, at(_DESIGN_TOL_TIGHT), w)
+    return it + more, conv
+end
+
+# The smallest share of its variation before the absorption (`raw.css`) that the fixed
+# effects and the other columns leave to a column of the within-transformed `X`: with S the
+# cross-products of X scaled by √css, 1/(S⁻¹)_jj; 0 when S is singular. Constant columns
+# are left out: they are absorbed at any tolerance.
+function _minshare(X::AbstractMatrix{Float64}, w::Union{Nothing, Vector{Float64}},
+        raw::NamedTuple)
+    cols = findall(.!_isconstant.(raw.css, raw.ss))
+    isempty(cols) && return 1.0
+    G = w === nothing ? X' * X :
+        [LinearAlgebra.dot(x, LinearAlgebra.Diagonal(w), z)
+         for x in eachcol(X), z in eachcol(X)]
+    s = sqrt.(raw.css[cols])
+    F = LinearAlgebra.cholesky!(LinearAlgebra.Symmetric(G[cols, cols] ./ (s .* s'));
+        check = false)
+    return LinearAlgebra.issuccess(F) ? 1 / maximum(LinearAlgebra.diag(inv(F))) : 0.0
+end
+
+# The bipartite graph linking the groups of two dimensions (1:La, then La .+ (1:Lb)): per
+# group, the representative of its connected component.
+function _componentroots(a::Vector{Int32}, b::Vector{Int32}, La::Int, Lb::Int)
     parent = collect(1:(La + Lb))
     function root(x)
         @inbounds while parent[x] != x
@@ -246,7 +295,12 @@ function _components(a::Vector{Int32}, b::Vector{Int32}, La::Int, Lb::Int)
         rb = root(La + Int(b[r]))
         ra != rb && (parent[ra] = rb)
     end
-    return count(i -> root(i) == i, 1:(La + Lb))
+    return [root(i) for i in 1:(La + Lb)]
+end
+
+# Number of connected components of that graph.
+function _components(a::Vector{Int32}, b::Vector{Int32}, La::Int, Lb::Int)
+    return count(((i, r),) -> i == r, enumerate(_componentroots(a, b, La, Lb)))
 end
 
 """
