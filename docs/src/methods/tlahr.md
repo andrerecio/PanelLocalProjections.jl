@@ -38,8 +38,10 @@ synthetic(r, 4)                                             # the synthetic seri
 [`LagAugmented`](@ref) adds, at each horizon, ``p(h)`` lags of the outcome and of every
 shock column (named `L1.y`, `L1.(s & X)`, …). A lag already among the regressors is not
 added again, whatever its name: columns are compared numerically, so with the shocks
-`s & lags(X, 0:2)` the lag of `s & L0.X` is `s & L1.X`. A lag that the formula's columns
-span is left out of the regression, without a warning: with `lags(y, 1:2)` in the formula,
+`s & lags(X, 0:2)` the lag of `s & L0.X` is `s & L1.X`. The leads of a path term
+(`leads(x)`) do not count, since they are not in the regression of every horizon. A lag
+that the formula's columns span is left out of the regression, without a warning: with
+`lags(y, 1:2)` in the formula,
 the lag ``\Delta y_{t-1} = y_{t-1} - y_{t-2}`` that `ldiff(y)` adds is redundant, and the
 formula's two coefficients stay. A lag of a shock lags the whole column, so a
 time-varying exposure enters as ``s_{i,t-\ell} X_{t-\ell}``, as in the authors' code (the

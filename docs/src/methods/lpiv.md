@@ -75,6 +75,7 @@ paper's criterion (supplement B.1) is stated for an observed shock.
 The small-sample factor uses the first stage's degrees of freedom (exogenous regressors
 plus instruments), as ivreg2, ivreghdfe and weakivtest do; `firststage` reproduces
 ivreghdfe's `widstat` and weakivtest's `F_eff` (see [Cross-checks](../crosscheck.md)).
+An endogenous regressor that the exogenous ones span has no first stage, and is left out.
 
 The variance matters for the first stage as much as for the second. With an aggregate
 instrument the effective sample size is ``T``: clustering by unit treats the ``T`` values of

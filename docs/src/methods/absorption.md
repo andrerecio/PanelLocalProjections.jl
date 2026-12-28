@@ -47,10 +47,15 @@ The remaining columns are scaled to unit norm and factorised by a pivoted QR. Co
 beyond the numerical rank (``|R_{jj}| ≤ 10^{-9}|R_{11}|``) are omitted as collinear.
 Omitted regressors are reported once per call, with the horizons where they were omitted.
 
-With a tolerance looser than the default (`AlternatingProjections(tol = 1e-6)`) the within
-transformation can stop above that ratio on a slowly mixing panel. The columns that are
-mostly absorbed (a within share below 1e-2) are then transformed again at the default
-tolerance and screened on that, so an absorbed regressor is omitted whatever the `tol`.
+On a slowly mixing panel the within transformation can stop above these ratios, above all
+with a loose tolerance (`AlternatingProjections(tol = 1e-6)`). The sweeps therefore go on,
+for the whole design, when the fixed effects and the other regressors leave some column (a
+regressor or an instrument) a small part of its variation before the absorption: to a
+tolerance of 1e-12 when that part is at most 1%, then to 1e-14 when it is at most 1e-8.
+Absorbed and collinear regressors are then the same whatever the `tol`, also when the
+collinearity is only net of the fixed effects (``x_2 = 2x + a_i + b_t``), inside a
+split-panel half, and in the outcome model of a regression adjustment. They can still go
+unnoticed when the sweeps do not converge within `maxiter`, which is reported.
 
 A *shock* that is absorbed or collinear in a horizon's sample makes that horizon
 `:singular`: its coefficients are `NaN`, and the horizons are reported. A shock is

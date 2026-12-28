@@ -493,7 +493,7 @@ end
 # Solve the normal equations of a regression on the dummies of the fixed effects `fs`
 # (weights `a`) for the right-hand sides `rhs` (one vector per dimension, by level):
 # coefficients c with Σ_{i ∈ level} a_i Σ_k c_k[level_k(i)] = rhs. Block Gauss–Seidel;
-# exact in one pass with a single dimension.
+# exact in one pass with a single dimension. Returns c, its fitted sums and convergence.
 function _fe_solve(fs::_FESample, a::Vector{Float64}, rhs::Vector{Vector{Float64}};
         tol::Float64 = 1e-12, maxiter::Int = 10_000)
     D = length(fs.codes)
@@ -551,6 +551,12 @@ treatment coefficient is reported.
 A treated row whose period or other fixed-effect level, or whose value of a two-valued
 covariate, has no control row cannot be predicted and leaves the sample; so do the control
 rows of such cells (a single pass, as `lpdid`).
+
+The prediction must be identified by the controls. A covariate that they do not identify
+(absorbed by the fixed effects or collinear among them) leaves the outcome model; when the
+treated rows need it (`_ra_unidentified`), or when their fixed-effect levels are not
+connected to the controls' (`_linked`), the horizon is `:unpredicted`. `compat = :lpdid`
+omits the covariate whatever the treated rows, as the command does.
 """
 function _fit_ra(s::_DiD, d::PanelDesign, h::Int, y::Vector{Float64}, mask::BitVector,
         absorb::AbsorptionMethod, cols::Vector{Int})
@@ -578,12 +584,19 @@ function _fit_ra(s::_DiD, d::PanelDesign, h::Int, y::Vector{Float64}, mask::BitV
     X0 = A[:, 2:end]
     y0 = A[:, 1]
     fs = _fe_sample(d.fe, crow)
-    it, conv = _absorb_matrix!(A, fs, absorb, ac)
+    it, conv = _absorb_design!(A, fs, absorb, ac, raw)
     sq = sqrt.(ac)
     A .*= sq
+    # levels of the treated rows in the controls' coding
+    trow = rows[tr]
+    at = a[tr]
+    A1 = sum(at)
+    tcodes = _codes_like(d.fe, crow, fs, trow)
+    X1 = d.X[trow, xc]
     γ = zeros(nx)
     B = zeros(nx, nx)
     xkeep = falses(nx)
+    absorbed = falses(K)
     resid = A[:, 1]
     if nx > 0
         absd = _absorbed_cols(view(A, :, 2:(1 + nx)), raw, true, false)
@@ -595,32 +608,22 @@ function _fit_ra(s::_DiD, d::PanelDesign, h::Int, y::Vector{Float64}, mask::BitV
             B[xkeep, xkeep] = o.B
             resid = o.resid
         end
+        # the covariates left out of the outcome model, for the fit's notes
+        absorbed[xc[absd]] .= true
+        active[xc[.!absd .& .!xkeep]] .= true
+    end
+    if s.spec.compat !== :lpdid
+        linked = _linked(fs, tcodes)
+        bad = linked ? _ra_unidentified(A, fs, ac, X0, X1, xkeep, tcodes) : falses(nx)
+        if !linked || any(bad)
+            blame = falses(K)
+            blame[xc[bad]] .= true
+            return _empty_fit(d, h, mask, 0; status = :unpredicted, nobs = length(rows),
+                absorbed = blame, iterations = it, converged = conv, active)
+        end
     end
     resid ./= sq                                  # r_i of the controls
-    # fixed effects of the outcome model: y₀ − X₀γ̂ less its residual is their fitted sum
-    u0 = y0 .- X0 * γ
-    rhs = [zeros(length(cnt)) for cnt in fs.counts]
-    for k in eachindex(rhs), i in eachindex(ct)
-
-        rhs[k][fs.codes[k][i]] += ac[i] * u0[i]
-    end
-    cfe, _, conv1 = _fe_solve(fs, ac, rhs)
-    # levels of the treated rows in the controls' coding
-    trow = rows[tr]
-    at = a[tr]
-    A1 = sum(at)
-    tcodes = _codes_like(d.fe, crow, fs, trow)
-    rt = Vector{Float64}(undef, length(tr))
-    for (i, r) in enumerate(trow)
-        pred = 0.0
-        for c in 1:nx
-            pred += d.X[r, xc[c]] * γ[c]
-        end
-        for k in eachindex(cfe)
-            pred += cfe[k][tcodes[k][i]]
-        end
-        rt[i] = y[r] - pred
-    end
+    rt, conv1 = _ra_residuals(fs, ac, y0, X0, y[trow], X1, γ, tcodes)
     β = sum(at .* rt) / A1
     # p: the element of the span of Z₀ with Z₀'A p = m
     md = [zeros(length(cnt)) for cnt in fs.counts]
@@ -664,10 +667,76 @@ function _fit_ra(s::_DiD, d::PanelDesign, h::Int, y::Vector{Float64}, mask::BitV
     xsd[j] = 1.0
     rss = sum(at .* (rt .- β) .^ 2) + sum(ac .* resid .^ 2)
     tss = sum(a .* view(y, rows) .^ 2)
-    return HorizonFit(h, :ok, coef, keep, falses(K), bread, xsd, mask,
+    return HorizonFit(h, :ok, coef, keep, absorbed, bread, xsd, mask,
         _present(groups[2], d.ngroups[2]), dof, stats, it, conv && conv1 && conv2, active,
         0, SyntheticSeries[], falses(size(d.Z, 2)), nothing, rss, tss,
         _didinfo(d, s, rows, true))
+end
+
+# Residuals of the treated rows from a model fitted on the controls: the variable `v0` on
+# the covariates `X0`, with coefficients `γ`, and the fixed effects `fs` (weights `a`), whose
+# coefficients are solved here; `v1`, `X1` and `tcodes` are the variable, the covariates and
+# the fixed-effect levels of the treated rows. Returns the residuals and convergence.
+function _ra_residuals(fs::_FESample, a::Vector{Float64}, v0::Vector{Float64},
+        X0::Matrix{Float64}, v1::Vector{Float64}, X1::Matrix{Float64}, γ::Vector{Float64},
+        tcodes::Vector{Vector{Int32}})
+    u0 = v0 .- X0 * γ
+    rhs = [zeros(length(cnt)) for cnt in fs.counts]
+    for k in eachindex(rhs), i in eachindex(u0)
+
+        rhs[k][fs.codes[k][i]] += a[i] * u0[i]
+    end
+    cfe, _, conv = _fe_solve(fs, a, rhs)
+    r = v1 .- X1 * γ
+    for k in eachindex(cfe), i in eachindex(r)
+
+        r[i] -= cfe[k][tcodes[k][i]]
+    end
+    return r, conv
+end
+
+"""
+    _ra_unidentified(A, fs, a, X0, X1, xkeep, tcodes) -> BitVector
+
+The covariates that the outcome model omits (`xkeep` false) and the treated rows need.
+Among the controls such a covariate is a combination of the kept ones and the fixed
+effects; when the same combination gives its values in the treated rows (`X1`), omitting it
+changes no prediction. Otherwise its coefficient, which the controls do not identify, enters
+the prediction of the treated rows. The tolerance is that of the absorbed-column screen, a
+ratio of 1e-4 to the covariate's standard deviation in the sample. `A` holds the
+within-transformed outcome and covariates of the controls, scaled by √a (accurate whatever
+the `tol` when a covariate is omitted: `_absorb_design!`).
+"""
+function _ra_unidentified(A::Matrix{Float64}, fs::_FESample, a::Vector{Float64},
+        X0::Matrix{Float64}, X1::Matrix{Float64}, xkeep::BitVector,
+        tcodes::Vector{Vector{Int32}})
+    bad = falses(length(xkeep))
+    kx = findall(xkeep)
+    for c in findall(.!xkeep)
+        x0, x1 = X0[:, c], X1[:, c]
+        raw = _colstats(reshape(vcat(x0, x1), :, 1))
+        _isconstant(raw.css[1], raw.ss[1]) && continue
+        δ = zeros(length(xkeep))
+        isempty(kx) || (δ[kx] = A[:, 1 .+ kx] \ A[:, 1 + c])
+        r, _ = _ra_residuals(fs, a, x0, X0, x1, X1, δ, tcodes)
+        bad[c] = maximum(abs, r) > sqrt(_ABSORBED_TOL * raw.css[1] / raw.n)
+    end
+    return bad
+end
+
+# Whether the fixed-effect levels of every treated row (`tcodes`) are connected through the
+# controls (`fs`), for each pair of dimensions: with two dimensions, the condition for their
+# sum to be identified; with more, a necessary one.
+function _linked(fs::_FESample, tcodes::Vector{Vector{Int32}})
+    L = length.(fs.counts)
+    for k in eachindex(L), m in (k + 1):length(L)
+
+        root = _componentroots(fs.codes[k], fs.codes[m], L[k], L[m])
+        for i in eachindex(tcodes[k])
+            root[tcodes[k][i]] == root[L[k] + tcodes[m][i]] || return false
+        end
+    end
+    return true
 end
 
 # The codes of the rows `trow` in the coding that `fs` gives the rows `crow` (every level

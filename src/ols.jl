@@ -17,17 +17,19 @@ function _eqr(X::AbstractMatrix{Float64}, kidx::Vector{Int})
     return LinearAlgebra.qr!(Xk, LinearAlgebra.ColumnNorm()), norms
 end
 
-# Per column of the raw (pre-absorption) regressors: the centred and the raw sums of
-# squares, what the absorbed-column screen and the PSD metric need, so that the raw
-# columns need not be kept once absorbed.
+# Per column of the raw (pre-absorption) regressors: the centred (`css`) and the raw (`ss`)
+# sums of squares, weighted with observation weights, which the absorbed-column screen
+# needs, and the unweighted centred one (`ucss`) of the PSD metric (`_xsd`), so that the
+# raw columns need not be kept once absorbed.
 function _colstats(X::AbstractMatrix{Float64}, w::Union{Nothing, Vector{Float64}} = nothing)
     css = zeros(size(X, 2))
     ss = zeros(size(X, 2))
+    ucss = w === nothing ? css : zeros(size(X, 2))
     for j in axes(X, 2)
         x = view(X, :, j)
+        m = Statistics.mean(x)
+        ucss[j] = sum(v -> abs2(v - m), x)
         if w === nothing
-            μ = Statistics.mean(x)
-            css[j] = sum(v -> abs2(v - μ), x)
             ss[j] = sum(abs2, x)
         else
             μ = LinearAlgebra.dot(w, x) / sum(w)
@@ -37,7 +39,7 @@ function _colstats(X::AbstractMatrix{Float64}, w::Union{Nothing, Vector{Float64}
             end
         end
     end
-    return (; n = size(X, 1), css, ss)
+    return (; n = size(X, 1), css, ss, ucss)
 end
 
 # A column that is constant in the sample: its centred sum of squares is round-off of its

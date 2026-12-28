@@ -311,15 +311,16 @@ end
     _ikdesign(X) -> NamedTuple or nothing
 
 Synthetic regression of the HC2/Imbens–Kolesár refinement (A&S supplement B.2): from the
-thin SVD of the synthetic regressors (T × K; their cross-product is never formed), keeping
-the singular values above max(T, K)·eps·σ₁, the leverages h_t and the residual-maker
-diagonal d_t = 1 − h_t. `nothing` when a period has leverage one (d_t ≈ 0) or a regressor
-is not finite.
+thin SVD of the synthetic regressors (T × K; their cross-product is never formed) scaled to
+unit norm, keeping the singular values above max(T, K)·eps·σ₁, the leverages h_t and the
+residual-maker diagonal d_t = 1 − h_t. Without the scaling, a regressor in much smaller
+units than the others would fall below the tolerance. `nothing` when a period has leverage
+one (d_t ≈ 0) or a regressor is not finite.
 """
 function _ikdesign(X::Matrix{Float64})
     all(isfinite, X) || return nothing
     T, K = size(X)
-    F = LinearAlgebra.svd(X)
+    F = LinearAlgebra.svd!(_unitcols!(copy(X)))
     tol = max(T, K) * eps() * (isempty(F.S) ? 0.0 : F.S[1])
     r = count(>(tol), F.S)
     U = F.U[:, 1:r]
@@ -331,7 +332,8 @@ end
 
 # Bell–McCaffrey/Imbens–Kolesár degrees of freedom of coefficient c (column of X̄), with the
 # homoskedastic reference: ν = (Σλ)²/Σλ² for the eigenvalues λ of G'G, G_{·t} = M̄_{·t}
-# a_t/√d_t, a = X̄(X̄'X̄)⁺e_c, M̄ = I − UU'. Since G'G = D M̄ D with D = diag(a/√d),
+# a_t/√d_t, a = X̄(X̄'X̄)⁺e_c, M̄ = I − UU' (the unit-norm columns of `_ikdesign` rescale a,
+# which cancels in ν). Since G'G = D M̄ D with D = diag(a/√d),
 # Σλ = Σ_t a_t² and Σλ² = Σ_{t,s} b_t b_s M̄_ts², b = a²/d: the diagonal Σ_t b_t² d_t², and
 # off it Σ_{t≠s} b_t b_s (UU')_ts² = ‖U' diag(b) U‖²_F − Σ_t b_t² h_t². No
 # eigendecomposition, and no T × T matrix. The contrast is e_c of each coefficient (the

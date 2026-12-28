@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased: fixes of the review of 2026-12-28
+
+- `weights` with a two-way `Clustered` variance that is not positive semi-definite: the
+  repair (`psd = :stata`, the default) used weighted standard deviations as its metric, so
+  the **standard errors** differed from `reghdfe`'s and depended on the scale of the
+  weights (with weights multiplied by 1e4, 10.0 became 280.7 on a simulated panel). The
+  metric is now unweighted, as in `reghdfe`; two weighted specifications are added to the
+  cross-checks. Unweighted fits, and variances that need no repair, do not change.
+- `LPDiD(reweight = true)` with covariates (regression adjustment): when the clean controls
+  do not identify a covariate that the treated rows need (constant or collinear among the
+  controls only), the covariate was dropped without a note and the **estimate depended on
+  the order of the formula**. Such a horizon is now `:unpredicted`, NaN with a note that
+  names the covariate; so is one with treated rows whose combination of fixed-effect levels
+  is not connected to the controls'. `compat = :lpdid` keeps the
+  command's behaviour, which is the old one. Covariates that are redundant everywhere are
+  still omitted, now with a note.
+- `LagAugmented` with a path term of a lagged variable, such as `leads(lags(y, 2:2))`:
+  `F1.L2.y` equals `L1.y`, so the lag was taken as already present and was missing from the
+  regressions where the path is not (h = 0): the **estimate** there, and `ICLags`' choice,
+  changed with the largest horizon requested. For the same reason `CDOLS()` no longer
+  accepts a path term as the first lag of the shock.
+- `TLAHR()` depended on the units of the regressors when they differ by a factor of about
+  1e14 or more (an outcome in euros, a shock in decimals): the smallest column of the
+  synthetic regression was taken for round-off. The columns are now scaled first.
+- `TLAHR()` with two exposures of one aggregate series and two time-type fixed effects that
+  absorb one of them in some periods: its round-off there distorted the weights (about 1e-4
+  of the standard error).
+- Two or more fixed effects on slowly mixing panels (short rotating spells): a shock collinear
+  with another regressor only net of the fixed effects (`x2 = 2x + a_i + b_t`) got an
+  **arbitrary coefficient** with status `:ok`, and collinear controls or instruments were not
+  omitted. It happened with an `AlternatingProjections(tol = …)` looser than the default, and
+  on the slowest panels at the default (units observed 7 periods each, 120 periods). With a
+  loose `tol`, so did a regressor absorbed inside a split-panel half or among the controls of
+  a regression-adjustment LP-DiD (0.2.2 checked the full sample only). When a column is
+  nearly collinear or nearly absorbed, the sweeps now go on beyond `tol`; other fits do not
+  change.
+- `firststage` with an endogenous regressor that the exogenous ones span: the Kleibergen–Paap
+  F was computed on a round-off column (0.002 instead of 271.5 on a simulated panel). That
+  regressor is left out of the first stage.
+
 ## 0.2.2 (2026-11-19): review follow-ups
 
 ### LP-DiD: non-absorbing rules (**estimates change** on panels with gaps, missing treatment values, or units treated from their first row)

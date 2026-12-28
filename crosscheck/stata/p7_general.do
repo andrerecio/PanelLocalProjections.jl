@@ -10,7 +10,8 @@
 *    options (classical variance without correction, Cragg-Donald F) and with `small`.
 * C. fx_lpdid_unbal: weighted regressions, reghdfe [pweight = w] (robust, clustered) and
 *    [aweight = w] with vce(unadjusted); ivreghdfe [pweight = w] with x instrumented by its
-*    lag; h = 0..3.
+*    lag; two-way clustered variances that are not positive semi-definite, which reghdfe
+*    repairs in the metric of the unweighted standard deviations; h = 0..3.
 * D. fx_unbalanced: the pooled regression, the mean over h = 0..3 of y_{t+h} - y_{t-1}.
 * Writes test/fixtures/stata/p7_general.csv; spec labels map to panellp/vcov calls in
 * test/test_crosscheck_p7.jl.
@@ -106,6 +107,10 @@ forvalues h = 0/3 {
     _row `fh' fx_lpdid_unbal pw_nofe_cl_id `h' x
     quietly ivreghdfe `fy' (x = L.x) [pweight = w], absorb(id t) robust
     _row `fh' fx_lpdid_unbal pw_iv_robust `h' x
+    quietly reghdfe `fy' x L(1/2).y L(1/3).x [pweight = w], absorb(id t) vce(cluster id t)
+    _row `fh' fx_lpdid_unbal pw_cl_id_t `h' x
+    quietly reghdfe `fy' x L(1/2).y L(1/3).x [pweight = w], absorb(id t) vce(cluster st t)
+    _row `fh' fx_lpdid_unbal pw_cl_st_t `h' x
     drop `fy'
 }
 
