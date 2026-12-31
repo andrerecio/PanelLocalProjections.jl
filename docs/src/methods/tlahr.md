@@ -38,7 +38,9 @@ synthetic(r, 4)                                             # the synthetic seri
 [`LagAugmented`](@ref) adds, at each horizon, ``p(h)`` lags of the outcome and of every
 shock column (named `L1.y`, `L1.(s & X)`, …). A lag already among the regressors is not
 added again, whatever its name: columns are compared numerically, so with the shocks
-`s & lags(X, 0:2)` the lag of `s & L0.X` is `s & L1.X`. A column that is a lag of two
+`s & lags(X, 0:2)` the lag of `s & L0.X` is `s & L1.X`. The comparison is on the rows where
+the lag is defined: a column with values elsewhere too (a lag with its gaps filled in) stands
+for the lag, and keeps those rows. A column that is a lag of two
 shocks (or of two instruments: lag 2 of `z` is lag 1 of `L1.z`) enters from the lower of the
 two orders on. The leads of a path term
 (`leads(x)`) do not count, since they are not in the regression of every horizon. A lag

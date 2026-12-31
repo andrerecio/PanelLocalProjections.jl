@@ -306,11 +306,15 @@ BSD-3 code, CC BY 4.0 data, local only).
   (336); 60 mutations; every number of the two pages. Fixed (see the CHANGELOG, 0.2.4): the order of a lag
   shared by two shocks or instruments, the rank tolerance of the synthetic design, the ownership of controls
   with the shock's exposure, the exposures of leads and nested lags, proportional series judged on the rows
-  of the regression, the degrees of freedom near leverage one, and several statements of `methods/tlahr.md`. The
-  in-place buffer, the jackknife path and `_dropcollinear!` had no finding. Left as they are:
+  of the regression, the degrees of freedom near leverage one, and several statements of `methods/tlahr.md`;
+  on IV fits, endogenous regressors dominated by a control and redundant added lags; Driscoll–Kraay with more
+  lags than observed periods on a calendar with gaps. The in-place buffer and the jackknife path had no
+  finding. Left as they are, and documented:
   - an exposure whose dispersion within a period is below about 1e-10 of its level counts as constant there
     (it is at the limit of double precision);
-  - on IV fits `ICLags` uses the rows of the IV regression, not those of the reduced form alone (documented).
+  - on IV fits `ICLags` uses the rows of the IV regression, not those of the reduced form alone;
+  - a regressor equal to a lag wherever the lag is defined stands for it, also on the rows where it is not;
+  - a lag of an endogenous shock written outside the IV block is exogenous.
 
 ## Later
 - Collinearity net of the fixed effects with extreme weights: when two groups of units share the

@@ -34,8 +34,8 @@ exogenous ones and the instruments (`_firststage_basis`), whose fitted values X�
 them in `Xk`; `B` is (X̂'X̂)⁻¹ and `resid` the structural residual ỹ − X̃β (with the
 endogenous columns themselves), so that the scores are X̂ ⊙ resid. `zcols` are the
 instruments of this fit (`LagAugmented`: those with lags ≤ p(h)), and `instkeep` (over all
-instruments) marks those in the first stage; `status` is `:underidentified` when fewer of them than
-endogenous columns are left.
+instruments) marks those in the first stage; `status` is `:underidentified` when they do not
+identify the endogenous columns (`_identified`).
 """
 function _within_fit(d::PanelDesign, y::Vector{Float64}, mask::BitVector,
         absorb::AbsorptionMethod, cols::Vector{Int} = collect(axes(d.X, 2)),
@@ -71,19 +71,26 @@ function _within_fit(d::PanelDesign, y::Vector{Float64}, mask::BitVector,
     K = length(d.coefnames)
     instkeep = falses(size(d.Z, 2))
     instkeep[zcols] = .!absall[(nc + 1):end]
+    # added lags in the span of the other regressors leave the regression before the first
+    # stage: an endogenous one needs no instrument, and an exogenous one spans nothing
+    out = copy(xabs)
+    if L > 0 && any(k -> !xabs[k], added)
+        left = _dropcollinear!(.!xabs, Xt, added)
+        out[added] .= .!left[added]
+    end
     # 2SLS: the fitted values of the (kept) endogenous columns replace them in the buffer
-    en = Int[k for (k, j) in enumerate(cols) if j in d.endo && !xabs[k]]
+    en = Int[k for (k, j) in enumerate(cols) if j in d.endo && !out[k]]
     Xen = zeros(length(rows), 0)
     fst = (; endo = Int[], inst = Int[], coef = zeros(0, 0), zz = zeros(0, 0),
         yy = zeros(0, 0), U = zeros(0, 0))
     if L > 0 && !isempty(en)
-        ex = Int[k for k in 1:nc if !xabs[k] && !(k in en)]
+        ex = Int[k for k in 1:nc if !out[k] && !(k in en)]
         zi = findall(.!absall[(nc + 1):end])
         Q, zk, rE = _firststage_basis(view(A, :, 2:size(A, 2)), ex, nc .+ zi)
         instkeep[zcols[zi]] = zk
         Xen = A[:, 1 .+ en]
         Y, free = _offspan(Q, rE, Xen)
-        if count(zk) < length(en) || !_identified(Q, rE, Y)
+        if !_identified(Q, rE, Y)
             keep = falses(K)
             absorbed = falses(K)
             absorbed[cols] = xabs
@@ -100,7 +107,7 @@ function _within_fit(d::PanelDesign, y::Vector{Float64}, mask::BitVector,
         end
         A[:, 1 .+ en] = Q * (Q' * Xen)
     end
-    o = _ols(Xt, yt, raw, hasfe, d.intercept, shocks, added; absorbed = xabs)
+    o = _ols(Xt, yt, raw, hasfe, d.intercept, shocks, added; absorbed = out)
     resid = o.resid
     if o.status === :ok && !isempty(en)
         # ỹ − X̃β = (ỹ − X̂β) − (X̃ − X̂)β, the difference only in the endogenous columns
@@ -113,7 +120,7 @@ function _within_fit(d::PanelDesign, y::Vector{Float64}, mask::BitVector,
     end
     keep, absorbed, xsd = falses(K), falses(K), fill(NaN, K)
     keep[cols] = o.keep
-    absorbed[cols] = o.absorbed
+    absorbed[cols] = xabs
     xsd[cols] = _xsd(raw, d.intercept)
     # the kept columns, moved to the front of the buffer (a contiguous view)
     kc = findall(o.keep)
@@ -193,16 +200,17 @@ end
     _offspan(Q, rE, X) -> (Y, free)
 
 The endogenous columns `X` (within-transformed) that the exogenous ones, the first `rE`
-columns of the first-stage basis `Q`, do not span (`free`: norm ratio above that of the
-absorbed-column screen), and their parts off that span. The others are left to the
-collinearity screen of `_ols`.
+columns of the first-stage basis `Q`, do not span (`free`), and their parts off that span.
+The tolerance is that of the collinearity screen of `_ols`, which omits the others: a column
+that it would keep must be identified by the instruments, however small its part off the
+span.
 """
 function _offspan(Q::Matrix{Float64}, rE::Int, X::Matrix{Float64})
     QE = view(Q, :, 1:rE)
     R = X .- QE * (QE' * X)
     free = Int[c
                for c in axes(X, 2)
-               if sum(abs2, view(R, :, c)) > _ABSORBED_TOL * sum(abs2, view(X, :, c))]
+               if sum(abs2, view(R, :, c)) > _RANK_TOL^2 * sum(abs2, view(X, :, c))]
     return R[:, free], free
 end
 

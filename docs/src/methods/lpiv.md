@@ -49,7 +49,10 @@ r = panellp(@formula(leads(y) ~ (s & ffr ~ s & mp) + w + fe(id) + fe(t)), data;
 of the endogenous shock (endogenous, instrumented by the same lags of every instrument):
 their ``W_{it} = (s_i\tilde X_{t-1}, y_{i,t-1}, \dots)`` and ``W^*_{it} = (s_i X^*_{t-1},
 y_{i,t-1}, \dots)``. Lag ``\ell`` of the instruments enters only with lag ``\ell`` of an
-endogenous shock, so the fit at ``h`` depends only on ``p(h)``.
+endogenous shock, so the fit at ``h`` depends only on ``p(h)``. A lag that the other
+regressors span is left out, and needs no instrument. A lag of the endogenous shock that the
+formula has outside the block, as in `(x ~ z) + lags(x, 1)`, is exogenous, as written: it is
+not added again, and not instrumented.
 
 `TLAHR(refine = false)` is their LP-IV variance: CR0 by period on the IV scores with normal
 critical values (supplement A.4). The HC2/Imbens–Kolesár refinement (supplement B.2) is

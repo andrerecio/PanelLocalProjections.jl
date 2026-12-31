@@ -43,18 +43,20 @@ end
 _llsw(T::Int) = floor(Int, 0.41 * T^(2 / 3))
 
 """
-    _dk_lags(rule, T) -> m
+    _dk_lags(rule, T, span = T) -> m
 
 Driscoll–Kraay lags for `T` time periods. `:as2026` is Almuzara–Sancibrián's kernel
 bandwidth M = ⌈4(T/100)^{2/9}⌉ with Bartlett weights 1 − ℓ/M, i.e. M − 1 lags with
-weights 1 − j/(m+1).
+weights 1 − j/(m+1). At most `span` − 1, the longest lag between two periods (as reghdfe
+and xtlp, which lag by position: there it is T − 1), with `span` the calendar periods from
+the first to the last of the sample when lags are by calendar.
 """
-function _dk_lags(s::DriscollKraaySE, T::Int)
+function _dk_lags(s::DriscollKraaySE, T::Int, span::Int = T)
     x = 4 * (T / 100)^(2 / 9)
     m = s.rule === :nw94 ? floor(Int, x) :
         s.rule === :as2026 ? ceil(Int, x) - 1 :
         s.rule === :mss2026 ? floor(Int, T^(1 / 4)) : s.lags
-    return clamp(m, 0, max(T - 1, 0))
+    return clamp(m, 0, max(span - 1, 0))
 end
 
 _label(s::Robust) = "Robust(ssc = :$(s.ssc))"
@@ -202,9 +204,10 @@ end
 function _vcov_parts(s::DriscollKraaySE, r, fit::HorizonFit, ::Nothing)
     St = fit.scores.S[2]                      # time sums, calendar order
     present = fit.timepresent
-    g = s.timelags === :calendar ? St : St[present, :]
+    g = s.timelags === :calendar ? St[findfirst(present):findlast(present), :] :
+        St[present, :]
     T = count(present)
-    m = _dk_lags(s, T)
+    m = _dk_lags(s, T, size(g, 1))
     M = g' * g
     for j in 1:m
         Γ = view(g, (j + 1):size(g, 1), :)' * view(g, 1:(size(g, 1) - j), :)

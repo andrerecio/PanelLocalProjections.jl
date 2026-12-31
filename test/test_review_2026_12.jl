@@ -454,6 +454,67 @@ end
     end
 end
 
+@testitem "IV: an endogenous regressor dominated by a control is judged on what is left of it" tags = [:core, :lpiv] begin
+    # orthogonal ±1 columns: x is the control c plus 5e-5 times v, so the regressions on x and
+    # on v are the same one in other units
+    t = collect(1:32)
+    c, z, u, e = ([isodd(j ÷ k) ? 1.0 : -1.0 for j in t] for k in (1, 2, 4, 8))
+    fit(v) = panellp.((@formula(y ~ (x ~ z) + c), @formula(y ~ (v ~ z) + c)),
+        Ref((; id = ones(Int, 32), t, c, z, v, x = c .+ 5e-5 .* v, y = z .+ e)); id = :id, time = :t, horizon = 0)
+    # a first-stage partial R² of 2.5e-9: not identified, instead of a coefficient of 4e8
+    @test_throws "underidentified" fit(u .+ 5e-5 .* z)
+    # a strong instrument: the same regression, with the first-stage diagnostics
+    rx, rv = fit(u .+ z)
+    @test 5e-5 * coef(rx, 0)[2] ≈ coef(rv, 0)[2] rtol = 1e-8
+    @test firststage(rx; vcov = Robust()).kpF[1] ≈ firststage(rv; vcov = Robust()).kpF[1] rtol = 1e-6
+end
+
+@testitem "LagAugmented IV: a redundant added lag needs no instrument" tags = [:core, :tlahr, :lpiv] setup = [Gaps] begin
+    using .Gaps: panel, shift
+    d = panel(7)
+    d = merge(d, (; twice = 2 .* shift(d, d.q, -1), z2 = d.z .* d.x))
+    kw = (; id = :id, time = :t)
+    est = LagAugmented(CappedLags(1))
+    function same(f, byhand, nm; shock)
+        r = panellp(f, d; kw..., horizon = 0:1, shock, estimator = est)
+        s = panellp(byhand, d; kw..., horizon = 1:1, shock)
+        a, b = findfirst(==(nm), coefnames(r)), findfirst(==(nm), coefnames(s))
+        return r.fits[2].status === :ok && nobs(r, 1) == nobs(s, 1) && coef(r, 1)[a] ≈ coef(s, 1)[b] &&
+               vcov(vcov(Clustered(:unit), r), 1)[a, a] ≈ vcov(vcov(Clustered(:unit), s), 1)[b, b] &&
+               firststage(r; vcov = Robust()).kpF[2] ≈ firststage(s; vcov = Robust()).kpF[1]
+    end
+    # spanned by a control, a multiple of it
+    @test same(@formula(leads(y) ~ (q ~ z) + twice + lags(z, 1) + fe(id)),
+        @formula(leads(y) ~ (q ~ z) + twice + lags(z, 1) + lags(y, 1) + fe(id)), "q"; shock = "q")
+    # spanned by the endogenous regressors: L1.q = q − D.q
+    @test same(@formula(leads(y) ~ (q + firstdiff(q) ~ z + z2) + fe(id)),
+        @formula(leads(y) ~ (q + firstdiff(q) + lags(firstdiff(q), 1) ~ z + z2 + lags(z, 1) + lags(z2, 1)) + lags(y, 1) + fe(id)),
+        "q"; shock = ["q", "D.q"])
+end
+
+@testitem "Driscoll–Kraay: more lags than observed periods" tags = [:core, :vcov] begin
+    using StableRNGs, Statistics
+    rng = StableRNG(4)
+    ts = [1, 4, 5]                                 # two periods absent for every unit
+    id, t = repeat(1:16; inner = 3), repeat(ts; outer = 16)
+    x = randn(rng, 48)
+    y = 0.4 .* x .+ randn(rng, 48)
+    r = panellp(@formula(y ~ x + fe(id)), (; id, t, x, y); id = :id, time = :t, horizon = 0)
+    w(v) = v .- [mean(v[id .== i]) for i in id]
+    s = [sum((w(x) .* (w(y) .- w(x) .* coef(r, 0)[1]))[t .== p]) for p in ts]
+    # Bartlett weights 1 − |a − b|/(m + 1) at the dates `at`
+    V(m, at) = sum(max(0, 1 - abs(at[i] - at[j]) / (m + 1)) * s[i] * s[j] for i in 1:3, j in 1:3) / sum(abs2, w(x))^2
+    dk(m; kw...) = vcov(DriscollKraaySE(m; ssc = :none, kw...), r).V[1][1, 1]
+    for m in 1:4
+        @test dk(m) ≈ V(m, ts) rtol = 1e-10
+    end
+    # at most the longest lag between two periods of the sample: 4 by calendar, 2 by position
+    # (reghdfe and xtlp, which lag by position, stop at T − 1 too)
+    @test dk(9) == dk(4)
+    @test dk(9; timelags = :position) == dk(2; timelags = :position)
+    @test dk(2; timelags = :position) ≈ V(2, 1:3) rtol = 1e-10
+end
+
 @testitem "`- 1` in the formula removes the intercept" tags = [:core, :formula, :lpiv] begin
     using StableRNGs
     rng = StableRNG(8)
