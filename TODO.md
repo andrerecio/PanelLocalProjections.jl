@@ -1,9 +1,10 @@
-# Roadmap: PanelLocalProjections.jl v0.1
+# Roadmap: PanelLocalProjections.jl
 
-Work happens on `dev`, with one commit per phase once its gate passes; nothing is pushed.
+Work happens on `dev`, with one commit per phase once its gate passes. Pushing `dev`, merging
+it into `main` and tagging a release are the user's decisions.
 
 **Every phase gate requires all of the following:**
-- `Pkg.test()` is green on Julia 1.12 and on `julia +lts` (1.10), with Aqua's checks all enabled.
+- `Pkg.test()` is green on the current Julia release (1.13) and on `julia +lts` (1.10), with Aqua's checks all enabled.
 - `julia --project=dev dev/format.jl --check` is clean.
 - `julia --project=dev dev/make_fixtures.jl --check` passes.
 - The phase's cross-check scripts reproduce the committed fixtures numerically.
@@ -292,13 +293,30 @@ BSD-3 code, CC BY 4.0 data, local only).
   absorbed and collinear columns (`_absorb_design!`: loose tolerances, split-panel halves,
   regression adjustment, slowly mixing panels)
 
-## After v0.1
-- [ ] Adversarial review of the Phase 4 review fixes and of the Phase 5 memory changes (deferred; started twice, stopped for time). Scope:
+## v0.2.4
+- [x] `y ~ x - 1` removes the intercept (it added a regressor named `x - 1`, without a warning)
+- [x] README: the Romer–Romer and Cerra–Saxena applications of Mei, Sheng & Shi (2026), on their public replication data
+- [x] Adversarial review of the Phase 4 review fixes and of the Phase 5 memory changes (deferred twice; done on 2026-12-31). Scope:
   - econometrics: the ω_t-weighted synthetic regression (CR2 by period), the ω-weighted criterion with its k(p) penalty and its rule for repeated regressions, residualising on every same-aggregate regressor (`_sameagg`), and the ownership rules (`_owners`);
   - code: `_shockweights`/`_projresid!` and the zero-weight rule, `_dropcollinear!`, the `_samecol` lag dedup, and the in-place `_within_fit` buffer (aliasing, the split-panel jackknife path);
   - tests and docs: mutation tests of the fixes, and every number changed in `methods/tlahr.md` and `audit/as_code.md`.
 
-  Re-run the first review's reproductions and fuzzers on the current code. Fix the confirmed findings in a follow-up commit.
+  Done with new oracles instead of the first review's: explicit dummies and dense matrices for OLS, IV, the
+  split-panel jackknife and hand-written lags (650 random designs), and for `TLAHR` (384 panels) and `ICLags`
+  (336); 60 mutations; every number of the two pages. Fixed (see the CHANGELOG, 0.2.4): the order of a lag
+  shared by two shocks or instruments, the rank tolerance of the synthetic design, the ownership of controls
+  with the shock's exposure, the exposures of leads and nested lags, proportional series judged on the rows
+  of the regression, the degrees of freedom near leverage one, and several statements of `methods/tlahr.md`. The
+  in-place buffer, the jackknife path and `_dropcollinear!` had no finding. Left as they are:
+  - an exposure whose dispersion within a period is below about 1e-10 of its level counts as constant there
+    (it is at the limit of double precision);
+  - on IV fits `ICLags` uses the rows of the IV regression, not those of the reduced form alone (documented).
+
+## Later
+- Collinearity net of the fixed effects with extreme weights: when two groups of units share the
+  periods only through weights about 1e-13 of the others, the absorption stops before it is
+  accurate, and a collinear shock gets a coefficient with status `:ok` and no warning (at 1e-9 and
+  1e-11 the non-convergence is reported)
 - Weak-IV-robust inference for panel LP-IV: Anderson–Rubin tests and bands per horizon with the chosen variance
   (the US state example motivates it)
 - Joint (sup-t) bands across horizons, built on the stored group score sums (the covariance

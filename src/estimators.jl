@@ -341,17 +341,20 @@ Weights of the synthetic regression of column j (an aggregate series times an ex
 on the rows `rows`: its exposure residualised per period on an intercept when a fixed
 effect nested in the periods is absorbed (demeaned within its groups: Almuzara &
 Sancibrián's ŝ_i), and on the exposures of the other kept regressors (`keep`) that
-multiply the same aggregate series, shocks or not (by Frisch–Waugh–Lovell, the variation
-that identifies coefficient j); and the raw exposure. A period whose residualised exposure
+multiply the same aggregate series in the periods of `rows`, shocks or not (by
+Frisch–Waugh–Lovell, the variation that identifies coefficient j); and the raw exposure. A
+period whose residualised exposure
 is round-off (sum of squares at most 1e-20 of the raw exposure's, e.g. no more units than
 exposures to residualise on) has weight zero.
 """
 function _shockweights(d::PanelDesign, j::Int, rows::Vector{Int},
         keep::AbstractVector{Bool})
     e = d.exposures[j][rows]
+    periods = findall(_present(view(d.groups[2], rows), d.ngroups[2]))
     others = Int[l
                  for l in eachindex(d.exposures)
-                 if l != j && keep[l] && _sameagg(d.aggseries[l], d.aggseries[j])]
+                 if l != j && keep[l] &&
+                        _sameagg(d.aggseries[l], d.aggseries[j], periods)]
     isempty(d.timefe) && isempty(others) && return e, e
     A = Matrix{Float64}(undef, length(rows), 1 + length(others))
     A[:, 1] = e

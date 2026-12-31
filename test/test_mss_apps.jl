@@ -94,6 +94,31 @@ end
     end
 end
 
+@testitem "MSS applications: the README's calls give Table 1" tags = [:local_mss, :spj] setup = [MSSApps] begin
+    # the horizons built by the formula instead of the pre-built outcome columns
+    rr = MSSApps.readapp("empirical_RR_f4_lngdp_1980.csv")
+    cs = MSSApps.readapp("empirical_CS_f3.csv")
+    f_rr = @formula(leads(f0LNGDP) ~ CRISIS / 7 + l1CRISIS + l2CRISIS + l3CRISIS + l4CRISIS +
+                                     l1LNGDP + l2LNGDP + l3LNGDP + l4LNGDP + fe(COUNTDUMS) + fe(halfyear))
+    f_cs = @formula(cumul(lags(cf1GRRT_WB, 1) - l1GRRT_WB) ~ CRISIS + l1CRISIS + l2CRISIS + l3CRISIS +
+                                     l4CRISIS + l1GRRT_WB + l2GRRT_WB + l3GRRT_WB + l4GRRT_WB + fe(cntyNUM))
+    res = MSSApps.estimate_all()
+    for (app, f, d, kw, scale, h, table1) in (
+        ("RR_gdp", f_rr, rr, (; id = :COUNTDUMS, time = :halfyear, horizon = 0:10), 7, 7, (FE = -5.432, SPJ = -6.285)),
+        ("CS", f_cs, cs, (; id = :cntyNUM, time = :obs, horizon = 1:10), 1, 10, (FE = -4.507, SPJ = -7.893)))
+        for (lab, estimator) in (("FE", WithinFE()), ("SPJ", SplitPanelJackknife()))
+            r = panellp(f, d; kw..., estimator)
+            s = summarize(r, Clustered(:unit; ssc = :none))
+            @test round(s.coef[findfirst(==(h), s.horizon)]; digits = 3) == table1[Symbol(lab)]
+            for (k, hk) in enumerate(s.horizon)
+                b, se, _ = res[(app, lab, hk, "CRISIS")]
+                @test s.coef[k] ≈ scale * b rtol = 1e-10
+                @test s.se[k] ≈ scale * se rtol = 1e-10
+            end
+        end
+    end
+end
+
 @testitem "MSS applications: the authors' R notebook calls" tags = [:local_mss, :spj, :r] setup = [MSSApps] begin
     # the authors' outputs on their data: with the data present, a missing output is a
     # failure (run `Rscript crosscheck/R/mss_apps_local.R`), not a silent pass

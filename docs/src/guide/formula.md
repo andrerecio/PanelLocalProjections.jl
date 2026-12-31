@@ -38,7 +38,8 @@ Functions of columns work inside the response, e.g. `leads(100 * log(y))`.
   [Lead paths and negative horizons](../methods/leads.md).
 - Fixed effects: `fe(id)`, `fe(t)`, and interactions such as `fe(sector) & fe(quarter)`.
   They are absorbed, not estimated.
-- An intercept is included when there are no fixed effects, unless the formula has `0 +`.
+- An intercept is included when there are no fixed effects, unless the formula has `0 +`
+  (or `-1 +`, or ends in `- 1`, as in R).
 - Panel LP-IV: one block `(endo ~ inst)`, e.g. `(s & ffr ~ s & mp)`, with the endogenous
   regressors on its left (listed first among the coefficients, and the default shock) and
   the excluded instruments on its right. With `WithinFE` or `LagAugmented`. See

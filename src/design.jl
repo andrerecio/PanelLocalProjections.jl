@@ -244,7 +244,8 @@ function _build_design(f::StatsModels.FormulaTerm, data; id::Symbol, time::Symbo
     return PanelDesign(pidx, response, _respname(response), columns, X, coefnames,
         shockcols, intercept, rhsok, fecodes, fenames, groups, groupnames, ngroups,
         _subsetmask(subset, cols, n), aggseries, exposures,
-        _owners(coefnames, shockcols, exposures), timefe, zeros(Int, length(coefnames)),
+        _owners(coefnames, shockcols, aggseries, exposures, pidx), timefe,
+        zeros(Int, length(coefnames)),
         endo, Z, instnames, zeros(Int, length(instnames)), first.(zexps), last.(zexps),
         leadorder, wts,
         Any[k == 0 ? nothing : (allregs[k], c) for (k, c) in termof],
@@ -329,32 +330,38 @@ function _perperiod(x::AbstractVector{Float64}, pidx::PanelIndex)
 end
 
 """
-    _exposure(term, c, x, ctx) -> (aggregate series, exposure)
+    _exposure(term, c, x, ctx, k = 0) -> (aggregate series, exposure)
 
-Exposure structure of column `x` (column `c` of `term`): an aggregate series (equal across
+Exposure structure of column `x` (column `c` of `term`), or with `k` that of the term k
+periods ahead (−ℓ for its lag ℓ): an aggregate series (equal across
 units in every period) has exposure 1; an interaction with aggregate factors has the
 product of the other factors as exposure, and the product of the aggregate ones as its
-aggregate series; a lag of such an interaction lags both. The aggregate series is per
-calendar period (`_perperiod`), the exposure per data row. Two empty vectors for any
-other column (e.g. a unit-level variable).
+aggregate series; a lag or lead of such an interaction shifts both. The aggregate series is
+per calendar period (`_perperiod`), the exposure per data row. Two empty vectors for any
+other column (e.g. a unit-level variable). The factors are evaluated with the offset, as the
+column itself (`_cols`), and never read at an intermediate row, which may be absent.
 """
-function _exposure(t, c::Int, x::AbstractVector{Float64}, ctx::_EvalContext)
-    _isaggregate(x, ctx.pidx) && return _perperiod(x, ctx.pidx), ones(length(x))
-    return _factorexposure(t, c, ctx, 0)
+function _exposure(t, c::Int, x::AbstractVector{Float64}, ctx::_EvalContext, k::Int = 0)
+    _isaggregate(x, ctx.pidx) || return _factorexposure(t, c, ctx, k)
+    a = k == 0 ? x : view(_cols(t, ctx, k), :, c)
+    return _perperiod(a, ctx.pidx), ones(length(x))
 end
 
-_factorexposure(t, c::Int, ctx::_EvalContext, l::Int) = (Float64[], Float64[])
-function _factorexposure(t::LagsTerm, c::Int, ctx::_EvalContext, l::Int)
-    k, j = divrem(c - 1, length(_names(t.term)))   # columns: lags outer, inner columns
-    return _factorexposure(t.term, j + 1, ctx, l + t.lags[k + 1])
+_factorexposure(t, c::Int, ctx::_EvalContext, k::Int) = (Float64[], Float64[])
+# columns of a lag or lead: shifts outer, inner columns
+function _factorexposure(t::LagsTerm, c::Int, ctx::_EvalContext, k::Int)
+    m, j = divrem(c - 1, length(_names(t.term)))
+    return _factorexposure(t.term, j + 1, ctx, k - t.lags[m + 1])
 end
-function _factorexposure(t::ProductTerm, c::Int, ctx::_EvalContext, l::Int)
+function _factorexposure(t::LeadsTerm, c::Int, ctx::_EvalContext, k::Int)
+    m, j = divrem(c - 1, length(_names(t.term)))
+    return _factorexposure(t.term, j + 1, ctx, k + t.leads[m + 1])
+end
+function _factorexposure(t::ProductTerm, c::Int, ctx::_EvalContext, k::Int)
     pidx = ctx.pidx
-    facs = [_cols(f, ctx) for f in t.terms]
+    facs = [_cols(f, ctx, k) for f in t.terms]
     idx = _kronindex(size.(facs, 2), c)
-    shift = l == 0 ? Int32[] : _shift(pidx, -l)
-    cols = [l == 0 ? facs[m][:, idx[m]] : _gather(view(facs[m], :, idx[m]), shift)
-            for m in eachindex(facs)]
+    cols = [facs[m][:, idx[m]] for m in eachindex(facs)]
     agg = [_isaggregate(v, pidx) for v in cols]
     any(agg) || return Float64[], Float64[]
     e = ones(nrows(pidx))
@@ -365,15 +372,15 @@ function _factorexposure(t::ProductTerm, c::Int, ctx::_EvalContext, l::Int)
     return _perperiod(a, pidx), e
 end
 
-# Whether two aggregate series are proportional (relative residual 1e-10, on at least two
-# periods where both are defined): then, in every period, both columns are their exposure
-# times the same number, and the identifying variation of one is its exposure net of the
-# other's (Frisch–Waugh–Lovell, period by period).
-function _sameagg(a::Vector{Float64}, b::Vector{Float64})
+# Whether two aggregate series are proportional over `periods` (relative residual 1e-10, on
+# at least two of them where both are defined): then, in every such period, both columns are
+# their exposure times the same number, and the identifying variation of one is its exposure
+# net of the other's (Frisch–Waugh–Lovell, period by period).
+function _sameagg(a::Vector{Float64}, b::Vector{Float64}, periods = eachindex(a))
     (isempty(a) || isempty(b)) && return false
     aa = ab = bb = 0.0
     n = 0
-    for k in eachindex(a, b)
+    for k in periods
         (isfinite(a[k]) && isfinite(b[k])) || continue
         aa += a[k]^2
         ab += a[k] * b[k]
@@ -383,7 +390,7 @@ function _sameagg(a::Vector{Float64}, b::Vector{Float64})
     (n >= 2 && aa > 0 && bb > 0) || return false
     c = ab / aa
     rr = 0.0
-    for k in eachindex(a, b)
+    for k in periods
         (isfinite(a[k]) && isfinite(b[k])) && (rr += (b[k] - c * a[k])^2)
     end
     return rr <= 1e-20 * bb
@@ -400,21 +407,51 @@ function _sameexposure(a::Vector{Float64}, b::Vector{Float64})
     return n > 0
 end
 
+# Whether the series a times the exposure e is b times f at another date: a is b, ℓ ≠ 0
+# periods later or earlier, and e is f, of the same date or shifted with the series.
+function _isshifted(a::Vector{Float64}, e::Vector{Float64}, b::Vector{Float64},
+        f::Vector{Float64}, pidx::PanelIndex)
+    l = _seriesshift(a, b)
+    l == 0 && return false
+    return _sameexposure(e, f) || _sameexposure(e, _gather(f, _shift(pidx, l)))
+end
+
+# The smallest shift ℓ ≠ 0, up to half the span, with a_t = b_{t+ℓ} wherever both are
+# defined and a not constant there; 0 when there is none.
+function _seriesshift(a::Vector{Float64}, b::Vector{Float64})
+    T = length(a)
+    for m in 1:(T ÷ 2), l in (-m, m)
+
+        lo, hi = Inf, -Inf
+        same = true
+        for k in max(1, 1 - l):min(T, T - l)
+            (isfinite(a[k]) && isfinite(b[k + l])) || continue
+            same = isapprox(a[k], b[k + l]; rtol = 1e-12)
+            same || break
+            lo, hi = min(lo, a[k]), max(hi, a[k])
+        end
+        same && hi > lo && return l
+    end
+    return 0
+end
+
 """
-    _owners(coefnames, shockcols, exposures) -> Vector{Int}
+    _owners(coefnames, shockcols, aggseries, exposures, pidx) -> Vector{Int}
 
 For each coefficient, the column whose synthetic regression its t-LAHR refinement uses:
 
 - a shock, its own;
-- a lag of a shock (`Lℓ.shock`), and a regressor with the same exposure as a shock (e.g.
-  `s & L1.X` for the shock `s & X`), that shock's;
-- any other aggregate series times an exposure (e.g. a control `s2 & X`), its own;
+- a lag of a shock (`Lℓ.shock`), and a lag or lead of its aggregate series times its
+  exposure (e.g. `s & L1.X` for the shock `s & X`; `_isshifted`), that shock's;
+- any other aggregate series times an exposure (e.g. a control `s2 & X`, or `s & Z`), its
+  own: its weights depend on the other exposures of its own series;
 - any other coefficient (outcome lags, unit-level controls), the first shock's.
 
 0 where that column is not an aggregate series times an exposure.
 """
 function _owners(coefnames::Vector{String}, shockcols::Vector{Int},
-        exposures::Vector{Vector{Float64}})
+        aggseries::Vector{Vector{Float64}}, exposures::Vector{Vector{Float64}},
+        pidx::PanelIndex)
     has(j) = !isempty(exposures[j])
     owner = zeros(Int, length(coefnames))
     for j in eachindex(coefnames)
@@ -426,8 +463,9 @@ function _owners(coefnames::Vector{String}, shockcols::Vector{Int},
         k = m === nothing ? nothing :
             findfirst(s -> _wrap(coefnames[s]) == m.captures[1], shockcols)
         if k === nothing && has(j)
-            k = findfirst(s -> has(s) && _sameexposure(exposures[j], exposures[s]),
-                shockcols)
+            k = findfirst(
+                s -> has(s) && _isshifted(aggseries[j], exposures[j],
+                    aggseries[s], exposures[s], pidx), shockcols)
             k === nothing && (owner[j] = j; continue)
         end
         s = shockcols[something(k, 1)]
