@@ -58,6 +58,7 @@ uv venv .venv --python 3.13 && uv pip install --python .venv/bin/python -r cross
 .venv/bin/python crosscheck/run_do.py crosscheck/stata/setup_stata.do       # installs pinned ados into crosscheck/ado
 .venv/bin/python crosscheck/ado_manifest.py --check                          # installed ados unchanged (SSC drift detector)
 .venv/bin/python crosscheck/run_do.py crosscheck/stata/<file>.do --log crosscheck/out/<file>.log
+.venv/bin/python crosscheck/run_rustata.py [<file> …]                        # the same do-files in Rustata against the committed Stata outputs (~13 s; never writes fixtures)
 Rscript crosscheck/R/<file>.R
 ```
 
@@ -129,6 +130,7 @@ The map from each reference command to the matching Julia options is in `crossch
   - Use `import delimited …, asdouble`.
   - reghdfe 6 has no `compile` or `version` subcommands (they replay and fail with r(301)), and its DK `bw` = lags + 1.
   - Read ado sources as files under `crosscheck/ado/plus/<letter>/`, not with `viewsource`.
+- **Rustata** (beta; `crosscheck/run_rustata.py`). Stata is the reference: never write a fixture from Rustata. `--prefer-ado` interprets the ado-files, `--prefer-native` uses its own reghdfe/ivreghdfe/ivreg2/xtivreg2. It cannot load compiled Mata libraries (xtspj, harreg) and lacks `locproj`, `vce(hc2, dfadjust)` and a working `listreg`. A do-file that needs a new command goes in `FILES` of the script.
 - **MSS application data.** The CSVs are float32-origin, so expect about 1e-6 agreement. MSS `LP_panel` is reliable only in its `H = 0` mode with pre-built leads and lags, and it needs a base `data.frame`.
 - **fixest ≥ 0.13.** Use `ssc(K.adj = , G.adj = )`, set `fixef.rm` explicitly and pass `vcov =` explicitly. Its default `vcov_fix = TRUE` clips negative eigenvalues of V for every vcov type: that is `psd = :raw` (two-way).
 - **reghdfe two-way clustering with `noabsorb`.** reghdfe clips the slope block on its own. Stata can then refuse the repaired V when posting it ("nonsymmetric or highly singular") and report zero standard errors.

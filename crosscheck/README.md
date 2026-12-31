@@ -30,6 +30,37 @@ Each do-file starts with `do "$PLP_ROOT/crosscheck/stata/common.do"`. `run_do.py
 `PLP_ROOT` to the repository root and runs the do-file from its own directory, in a fresh
 Stata session each time (~1–2 s). The exit code is the Stata return code.
 
+### Rustata, a second check without Stata
+
+```bash
+.venv/bin/python crosscheck/run_rustata.py                 # every do-file, about 13 s
+.venv/bin/python crosscheck/run_rustata.py p1_fe p6_lpiv   # some of them
+```
+
+[Rustata](https://github.com/AIEconomist/rustata) runs Stata do-files with an engine written in Rust.
+`run_rustata.py` runs the committed do-files with it and compares each number with the
+committed Stata output (relative tolerance 1e-9). **Stata stays the reference**: the do-files
+run in a temporary copy, and no fixture is ever written from Rustata. The script covers two
+different things:
+
+- in `ado` mode Rustata interprets the authors' ado-files (reghdfe, xtlp, xtscc, lpdid);
+- in `native` mode reghdfe, ivreghdfe, ivreg2 and xtivreg2 are Rustata's own versions, so
+  agreement is that of another implementation. The IV do-files run only in this mode.
+
+With Rustata 0.2.0-beta.10, 5,572 of the 5,964 rows of results are compared and all agree
+with Stata (relative differences up to 2e-10), and so do the three panels drawn by `xtarsim`.
+The other rows need commands that it does not run:
+
+| Not run | Why | Rows |
+|---|---|---|
+| `xtspj` | compiled Mata library | 8 |
+| `locproj` | not implemented | 150 |
+| `regress, vce(hc2, dfadjust)` and `harreg` (t-LAHR's synthetic regressions) | option not implemented; compiled Mata library | 28 |
+| `lpdid, rw` with covariates or `absorb()` (regression adjustment) | `listreg` fails | 206 |
+
+After a new release of Rustata, try the removed commands again: they are listed in `FILES`
+at the top of the script.
+
 ## Conventions every script follows
 
 - `set type double` (in `common.do`) and `import delimited …, asdouble`. Stata's float
@@ -95,7 +126,8 @@ the largest relative difference over all horizons, terms and panels.
 (*) At h = 0, 1 on fx_balanced Stata refuses reghdfe's repaired matrix when posting it
 ("variance matrix is nonsymmetric or highly singular") and reports zero standard errors.
 The test then only requires that our repair fired. At h = 2 the repair fires and reghdfe
-posts a valid matrix, which we match.
+posts a valid matrix, which we match. Rustata posts the matrix at h = 0, 1 too: its eight
+standard errors agree with `panellp`'s to 2e-14 in both modes (checked by hand on 2026-12-31).
 
 `xtlp …, tfe` counts the absorbed degrees of freedom as N + T − 1, which assumes the unit
 and time effects form one connected component. `panellp` counts the components, as
