@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.2.4 (2026-12-31): t-LAHR review, and two applications in the README
+
+The review of the t-LAHR and lag-augmentation code that had been deferred. Each fix has a
+regression test (`test/test_review_2026_12.jl`).
+
+- `LagAugmented` with a shock or an instrument that is itself a lag of another one (the
+  instruments `z + lags(z, 1)`, the shocks `x` and `L1.x`) and a rule whose lags grow with the
+  horizon: a column that is lag 2 of one and lag 1 of the other entered only from the horizons
+  with two lags on, so at h = 1 a lag was **missing without a warning**, and the estimate
+  changed with the largest horizon requested (0.073 against −0.037 on a simulated panel). It
+  now enters at the lower order.
+- `TLAHR()`, standard errors and degrees of freedom (coefficients do not change):
+  - the round-off that the absorption leaves could be taken for one more synthetic regressor
+    (0.0988 instead of 0.0940 on a simulated panel with group × time effects and nearly empty
+    periods, and 0.0966 with the rows in another order). The rank tolerance is now that of
+    the regression, 1e-9;
+  - a control with the shock's exposure and another aggregate series (`s & Z` next to the
+    shock `s & X`) took the shock's synthetic regression, and its standard error depended on
+    which of the two was the shock. It now has its own. A lag of the shock written with a
+    pre-built lagged exposure (`sl & lags(X, 1)`) has the shock's, as when it is added;
+  - the exposure of a lead of an interaction (`leads(u & lags(X, 1))`) was not recognised;
+    two aggregate series are compared on the periods of the regression, not on all the data;
+    the exposure of a nested lag (`lags(lags(s, 2:2) & lags(X, 2:2), 1)`) no longer goes
+    through an intermediate row, which may be absent (`ICLags`' choice too);
+  - the degrees of freedom lost their digits when one period has a leverage near one.
+- Panel LP-IV:
+  - an endogenous regressor almost spanned by a control (`x = c + 5e-5 v`) was not checked for
+    identification: with an instrument that hardly predicts the rest of it, the coefficient was
+    **arbitrary** (4e8 on a constructed panel) with status `:ok`. The horizon is now
+    `:underidentified`, as in the same regression on `v`; when it is identified,
+    `firststage` reports it;
+  - with `LagAugmented`, an added lag of the endogenous shock that the other regressors span
+    (a control equal to twice that lag) was counted among the regressors to instrument, and
+    the horizon could be `:underidentified` when it is not. The lag is now left out first.
+- `DriscollKraaySE(m)` on a calendar with periods absent for every unit: `m` was cut to the
+  number of observed periods less one, although longer calendar lags exist (periods 1, 4, 5
+  with `m = 3`: a variance off by 0.9%). It is now cut to the calendar span less one. Without
+  gaps, and with `timelags = :position`, nothing changes (`reghdfe` and `xtlp` cut it too).
+- `y ~ x - 1` removes the intercept, as `0 + x` and `-1 + x` do. It was read as a single
+  regressor named `x - 1` (with `x + w - 1`, the sum of the two), next to the intercept and
+  **without a warning**. Inside a function, `log(x - 1)` is still arithmetic.
+- README: two applications of Mei, Sheng & Shi (2026), Romer–Romer and Cerra–Saxena, on
+  their public replication data, which the code downloads.
+- t-LAHR page: corrected statements on when the refinement is exactly CR2 by period, on how
+  a lag written in the formula affects `ICLags`, and on irrelevant controls.
+- 24 mutations of the t-LAHR and lag-augmentation code that the test suite did not notice now
+  fail a test (`test/test_mutations.jl`).
+
 ## 0.2.3 (2026-12-28): silent errors in estimates and standard errors
 
 Eight cases that gave a wrong or arbitrary number, in general without a warning, found by a

@@ -18,7 +18,7 @@ procedures of the recent panel-LP literature in one place:
 | LP-DiD: difference-in-differences by local projections on clean-control samples, for absorbing, non-absorbing and one-off treatments, with reweighting, regression adjustment, pre-mean differencing, pooled estimates and a pre-trend test | Dube, Girardi, Jordà & Taylor (2025, *JAE*) |
 | Pre-trends (negative horizons) and the response holding the later path of the treatment fixed, for a continuous, instrumented treatment | Ilzetzki (2024, *AER*) |
 
-Version 0.2.3, for Julia 1.10 (LTS) and later. What comes after it (joint bands across
+Version 0.2.4, for Julia 1.10 (LTS) and later. What comes after it (joint bands across
 horizons, weak-IV-robust inference) is listed in [`TODO.md`](TODO.md);
 the changes of each version are in [`CHANGELOG.md`](CHANGELOG.md). The
 [documentation](#documentation) covers the methods, the conventions of each reference
@@ -32,7 +32,7 @@ The package is not in the General registry. Install it from GitHub:
 ```julia
 using Pkg
 Pkg.add(url = "https://github.com/andrerecio/PanelLocalProjections.jl")                   # main
-Pkg.add(url = "https://github.com/andrerecio/PanelLocalProjections.jl", rev = "v0.2.3")   # or a tagged release
+Pkg.add(url = "https://github.com/andrerecio/PanelLocalProjections.jl", rev = "v0.2.4")   # or a tagged release
 ```
 
 It depends on StatsModels, Tables, StatsAPI, StatsFuns, RecipesBase and Julia's standard
@@ -249,6 +249,85 @@ The [replication page](https://andrearecine.me/PanelLocalProjections.jl/stable/r
 the replication data (`singletons = :keep` and `Homoskedastic(ssc = :none)` for the
 published numbers).
 
+## Example: output after financial and currency crises
+
+Mei, Sheng & Shi (2026) re-estimate the output loss after crises with the split-panel
+jackknife (SPJ) and find that fixed effects (FE), biased towards zero, understate it. Two of
+their four applications follow, on the files of their
+[replication package](https://github.com/metricshilab/panel-lp-replication). Besides this
+package, the code needs CSV.jl and DataFrames.jl:
+
+```julia
+using PanelLocalProjections, CSV, DataFrames, Downloads
+
+# the authors' replication package, at its version of 15 February 2026
+kit = "https://raw.githubusercontent.com/metricshilab/panel-lp-replication/" *
+      "882b04659a277bfbea887b404a1d6ceba0f64c39/applications/"
+readkit(file) = CSV.read(Downloads.download(kit * file), DataFrame; missingstring = ["", "NA"])
+```
+
+### Romer & Romer (2017): financial distress
+
+24 advanced countries, 1980–2012, half-yearly. `CRISIS` is Romer & Romer's narrative index
+of financial distress, from 0 to 15; a moderate crisis is a 7. `f0LNGDP` is 100 × log real
+GDP. The regression has country and half-year effects and four lags of both (columns of the
+file, because they reach back before its first period):
+
+```julia
+rr = readkit("empirical_RR_f4_lngdp_1980.csv")
+
+# CRISIS / 7: the coefficient is the response to a moderate crisis
+f = @formula(leads(f0LNGDP) ~ CRISIS / 7 + l1CRISIS + l2CRISIS + l3CRISIS + l4CRISIS +
+                              l1LNGDP + l2LNGDP + l3LNGDP + l4LNGDP +
+                              fe(COUNTDUMS) + fe(halfyear))
+rr_fe  = panellp(f, rr; id = :COUNTDUMS, time = :halfyear, horizon = 10)
+rr_spj = panellp(f, rr; id = :COUNTDUMS, time = :halfyear, horizon = 10,
+                 estimator = SplitPanelJackknife())
+summarize(rr_spj, Clustered(:unit; ssc = :none))
+```
+
+### Cerra & Saxena (2008): currency crises
+
+175 countries, 1965–2000, yearly. `CRISIS` is a 0/1 indicator of a currency crisis, and the
+response is the cumulative growth of real GDP from year `t − 1` to `t + h`, with country
+effects and four lags of the indicator and of growth:
+
+```julia
+cs = readkit("empirical_CS_f3.csv")
+
+# growth in year t is not a column of the file: it is cf1GRRT_WB one year earlier (growth in
+# t − 1 plus growth in t) less l1GRRT_WB (growth in t − 1)
+f = @formula(cumul(lags(cf1GRRT_WB, 1) - l1GRRT_WB) ~ CRISIS + l1CRISIS + l2CRISIS +
+                              l3CRISIS + l4CRISIS + l1GRRT_WB + l2GRRT_WB + l3GRRT_WB +
+                              l4GRRT_WB + fe(cntyNUM))
+cs_fe  = panellp(f, cs; id = :cntyNUM, time = :obs, horizon = 1:10)
+cs_spj = panellp(f, cs; id = :cntyNUM, time = :obs, horizon = 1:10,
+                 estimator = SplitPanelJackknife())
+summarize(cs_spj, Clustered(:unit; ssc = :none))
+```
+
+![Responses of real GDP to a moderate financial crisis (Romer–Romer) and to a currency crisis (Cerra–Saxena), with fixed effects and the split-panel jackknife, and 95% bands](docs/src/assets/mss_crises_irf.png)
+
+At the horizon where the SPJ response is largest (percent of real GDP; standard errors
+clustered by country in parentheses):
+
+| Application | `h` | FE | SPJ |
+|---|---|---|---|
+| Romer & Romer (2017) | 7 half-years | −5.432 (1.491) | −6.285 (1.616) |
+| Cerra & Saxena (2008) | 10 years | −4.507 (0.936) | −7.893 (1.506) |
+
+The four estimates are those of the paper's Table 1: fixed effects understate the loss, and by
+far more after currency crises. The figure comes from
+[`examples/mss2026/figure.jl`](examples/mss2026/figure.jl); the
+[replication page](https://andrearecine.me/PanelLocalProjections.jl/stable/replication/mss2026/)
+covers all four applications and the choices the published numbers depend on.
+
+Data: files `empirical_RR_f4_lngdp_1980.csv` and `empirical_CS_f3.csv` of the replication
+package of Mei, Sheng & Shi (2026),
+[metricshilab/panel-lp-replication](https://github.com/metricshilab/panel-lp-replication)
+(MIT licence), who built them from the data of Romer & Romer (2017) and Cerra & Saxena (2008).
+They are not distributed with this package.
+
 ## Example: monetary policy and US states
 
 How much more does personal income fall in states more exposed to manufacturing after a
@@ -368,6 +447,14 @@ see [`CITATION.bib`](CITATION.bib).
   difference-in-differences. *Journal of Applied Econometrics* 40(7), 741–758.
 - Ilzetzki, E. (2024). Learning by necessity: Government demand, capacity constraints, and
   productivity growth. *American Economic Review*.
+
+The data of the crisis examples come from the replication package of Mei, Sheng & Shi (2026),
+and originally from:
+
+- Romer, C. D. & Romer, D. H. (2017). New evidence on the aftermath of financial crises in
+  advanced countries. *American Economic Review* 107(10), 3072–3118.
+- Cerra, V. & Saxena, S. C. (2008). Growth dynamics: The myth of economic recovery.
+  *American Economic Review* 98(1), 439–457.
 
 ## License
 

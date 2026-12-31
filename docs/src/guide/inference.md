@@ -69,7 +69,7 @@ bound.
 | `:nw94` | ``\lfloor 4(T/100)^{2/9} \rfloor`` | `xtscc`, `xtlp` |
 | `:as2026` | ``\lceil 4(T/100)^{2/9} \rceil - 1`` | Almuzara & Sancibrián's kernel bandwidth ``M`` (weights ``1 - \ell/M``) |
 | `:mss2026` | ``\lfloor T^{1/4} \rfloor`` | Mei, Sheng & Shi, appendix B.2.2 |
-| integer | as given | `reghdfe vce(dkraay bw)` uses `bw` = lags + 1 |
+| integer | as given, at most the longest lag between two periods of the sample (``T - 1`` without gaps) | `reghdfe vce(dkraay bw)` uses `bw` = lags + 1, and stops at ``T - 1`` as `xtlp` |
 
 `timelags = :calendar` (the default) lags by calendar period, so a period absent from the
 sample contributes a zero sum. `timelags = :position` lags over the periods present, as

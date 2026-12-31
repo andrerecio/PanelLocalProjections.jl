@@ -746,7 +746,7 @@ of the scores, ordered by calendar period.
 - `:as2026`: `⌈4(T/100)^{2/9}⌉ − 1`, Almuzara–Sancibrián's kernel bandwidth M = ⌈⋯⌉
   with weights `1 − j/M`.
 - `:mss2026`: `⌊T^{1/4}⌋` (Mei–Sheng–Shi, appendix B.2.2).
-- an integer.
+- an integer, at most the longest lag between two periods of the sample (T − 1 without gaps).
 
 `ssc`:
 - `:none`: no factor; normal critical values.

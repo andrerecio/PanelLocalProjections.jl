@@ -45,20 +45,15 @@ function _samecol(x::AbstractVector{Float64}, c::AbstractVector{Float64})
     return n > 0
 end
 
-# The aggregate series a, lagged l periods.
-function _lagseries(a::Vector{Float64}, l::Int)
-    out = fill(NaN, length(a))
-    out[(l + 1):end] = a[1:(end - l)]
-    return out
-end
-
 """
     _with_lags(d, ctx, pmax) -> PanelDesign
 
 The design with lags 1:pmax of the outcome (`_lagvar`) and of every shock column
 appended, named `L1.y`, `L1.(s & X)`, … (`lagorder` = the lag). A lag already among the
 regressors, whatever its name (e.g. `s & L1.X` for the lag of the shock `s & L0.X`), is not
-added again. The leads of a path term do not count: they are not in the regression of every
+added again. One that equals an added lag of a higher order (lag 1 of the shock `L1.x` is
+lag 2 of the shock `x`) gives it its own order, or it would be missing at the horizons with
+fewer lags. The leads of a path term do not count: they are not in the regression of every
 horizon (`F1.L2.y` is `L1.y`, at h ≥ 1 only); where both are, the added lag gives way. The
 lag of an aggregate series times an exposure lags both.
 
@@ -70,13 +65,11 @@ lags of the outcome are exogenous. So the fit at horizon h depends on p(h) only.
 function _with_lags(d::PanelDesign, ctx::_EvalContext, pmax::Int)
     pmax == 0 && return d
     lv = _lagvar(d.response)
-    # the lag ℓ of a column is its formula term evaluated ℓ periods earlier (`_cols` with
-    # an offset), not the built column read at the row of t − ℓ, which may be absent
-    lagged(t, c) = l -> _cols(t, ctx, -l)[:, c]
-    vars = Any[(only(_names(lv)), lagged(lv, 1), Float64[], Float64[], false)]
+    none = (Float64[], Float64[])
+    # (name, term, column of the term, design column or 0)
+    vars = Any[(only(_names(lv)), lv, 1, 0)]
     for j in d.shockcols
-        push!(vars, (d.coefnames[j], lagged(d.colterm[j]...), d.exposures[j],
-            d.aggseries[j], j in d.endo))
+        push!(vars, (d.coefnames[j], d.colterm[j]..., j))
     end
     cols = Vector{Float64}[]
     names = String[]
@@ -84,51 +77,69 @@ function _with_lags(d::PanelDesign, ctx::_EvalContext, pmax::Int)
     lagexp = Vector{Float64}[]
     lagagg = Vector{Float64}[]
     isendo = Bool[]
-    for (nm, v, e, a, en) in vars, l in 1:pmax
+    endolags = Set{Int}()            # the lags of the endogenous shocks that are added
+    for (nm, t, c, j) in vars, l in 1:pmax
 
         lname = string("L", l, ".", _wrap(nm))
         (lname in d.coefnames || lname in names) && continue
-        shift = _shift(d.pidx, -l)
-        x = v(l)
-        (any(j -> d.leadorder[j] == 0 && _samecol(x, view(d.X, :, j)), axes(d.X, 2)) ||
-         any(c -> _samecol(x, c), cols)) && continue
+        # the lag ℓ of a column is its formula term evaluated ℓ periods earlier (`_cols`
+        # with an offset), not the built column read at the row of t − ℓ, which may be
+        # absent
+        x = _cols(t, ctx, -l)[:, c]
+        any(k -> d.leadorder[k] == 0 && _samecol(x, view(d.X, :, k)), axes(d.X, 2)) &&
+            continue
+        j in d.endo && push!(endolags, l)
+        k = findfirst(z -> _samecol(x, z), cols)
+        if k !== nothing
+            order[k] = min(order[k], l)
+            continue
+        end
+        a, e = j == 0 || isempty(d.exposures[j]) ? none :
+               _exposure(t, c, view(d.X, :, j), ctx, -l)
         push!(cols, x)
         push!(names, lname)
         push!(order, l)
-        push!(lagexp, isempty(e) ? Float64[] : _gather(e, shift))
-        push!(lagagg, isempty(a) ? Float64[] : _lagseries(a, l))
-        push!(isendo, en)
+        push!(lagexp, e)
+        push!(lagagg, a)
+        push!(isendo, j in d.endo)
     end
     Z, instnames, zlag = d.Z, d.instnames, d.zlagorder
     zagg, zexp = d.zaggseries, d.zexposures
     if any(isendo)
         zc = Vector{Float64}[]
-        endolags = Set(order[isendo])
+        zorder = Int[]
         for k in eachindex(d.instnames), l in 1:pmax
 
             (d.zlagorder[k] == 0 && l in endolags) || continue
-            shift = _shift(d.pidx, -l)
-            x = _cols(d.zterm[k][1], ctx, -l)[:, d.zterm[k][2]]
-            (any(c -> _samecol(x, view(d.Z, :, c)), axes(d.Z, 2)) ||
-             any(c -> _samecol(x, c), zc)) && continue
+            t, c = d.zterm[k]
+            x = _cols(t, ctx, -l)[:, c]
+            any(m -> _samecol(x, view(d.Z, :, m)), axes(d.Z, 2)) && continue
+            m = findfirst(z -> _samecol(x, z), zc)
+            if m !== nothing
+                zorder[m] = min(zorder[m], l)
+                continue
+            end
             push!(zc, x)
+            push!(zorder, l)
             instnames = vcat(instnames, string("L", l, ".", _wrap(d.instnames[k])))
-            zlag = vcat(zlag, l)
-            e, a = d.zexposures[k], d.zaggseries[k]
-            zexp = vcat(zexp, [isempty(e) ? Float64[] : _gather(e, shift)])
-            zagg = vcat(zagg, [isempty(a) ? Float64[] : _lagseries(a, l)])
+            a, e = isempty(d.zexposures[k]) ? none :
+                   _exposure(t, c, view(d.Z, :, k), ctx, -l)
+            zexp = vcat(zexp, [e])
+            zagg = vcat(zagg, [a])
         end
+        zlag = vcat(zlag, zorder)
         isempty(zc) || (Z = hcat(d.Z, reduce(hcat, zc)))
     end
     isempty(cols) && return d
     K = length(d.coefnames)
     coefnames = vcat(d.coefnames, names)
+    aggseries = vcat(d.aggseries, lagagg)
     exposures = vcat(d.exposures, lagexp)
     endo = vcat(d.endo, K .+ findall(isendo))
     return PanelDesign(d.pidx, d.response, d.responsename, d.columns,
         hcat(d.X, reduce(hcat, cols)), coefnames, d.shockcols, d.intercept, d.rhsok, d.fe,
-        d.fenames, d.groups, d.groupnames, d.ngroups, d.subset, vcat(d.aggseries, lagagg),
-        exposures, _owners(coefnames, d.shockcols, exposures), d.timefe,
+        d.fenames, d.groups, d.groupnames, d.ngroups, d.subset, aggseries,
+        exposures, _owners(coefnames, d.shockcols, aggseries, exposures, d.pidx), d.timefe,
         vcat(d.lagorder, order), endo, Z, instnames, zlag, zagg, zexp,
         vcat(d.leadorder, zeros(Int, length(names))), d.weights,
         vcat(d.colterm, Any[nothing for _ in names]),
@@ -173,11 +184,12 @@ function _reducedform(d::PanelDesign)
             push!(shockcols, off + k1)
         end
     end
+    aggseries = vcat(d.aggseries[lead], d.zaggseries, d.aggseries[exo])
     exposures = vcat(d.exposures[lead], d.zexposures, d.exposures[exo])
     return PanelDesign(d.pidx, d.response, d.responsename, d.columns, X, coefnames,
         shockcols, d.intercept, d.rhsok, d.fe, d.fenames, d.groups, d.groupnames,
-        d.ngroups, d.subset, vcat(d.aggseries[lead], d.zaggseries, d.aggseries[exo]),
-        exposures, _owners(coefnames, shockcols, exposures), d.timefe,
+        d.ngroups, d.subset, aggseries,
+        exposures, _owners(coefnames, shockcols, aggseries, exposures, d.pidx), d.timefe,
         vcat(d.lagorder[lead], d.zlagorder, d.lagorder[exo]), Int[],
         zeros(size(d.X, 1), 0), String[], Int[], Vector{Float64}[], Vector{Float64}[],
         vcat(d.leadorder[lead], zeros(Int, L), d.leadorder[exo]), d.weights,
@@ -260,9 +272,9 @@ function _lagrule(r::ICLags, d::PanelDesign, ctx::_EvalContext, base::BitVector,
     v = _col1(lv, ctx)
     vname = only(_names(lv))
     # the added lags a candidate counts: of the outcome (and of the shocks)
+    ownlags = [string("L", l, ".", _wrap(vname)) for l in 1:pmax]
     counted(j) = da.lagorder[j] > 0 &&
-                 (r.vars === :outcome_and_shock ||
-                  da.coefnames[j] == string("L", da.lagorder[j], ".", _wrap(vname)))
+                 (r.vars === :outcome_and_shock || da.coefnames[j] in ownlags)
     # candidate p: the formula's columns (without the leads of a path term, which the
     # h = 0 regression does not have), and the counted lags up to p
     candidate(p) = [j

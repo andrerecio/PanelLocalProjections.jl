@@ -328,6 +328,221 @@ end
     end
 end
 
+# The review of 2026-12-31: the t-LAHR code and the lag augmentation (0.2.4).
+
+@testmodule Gaps begin
+    using StableRNGs
+    # an unbalanced panel with time-varying exposures s, u of the series X (Xs = −3.4 X), and Z
+    function panel(seed; N = 9, T = 26, drop = 0.12)
+        rng = StableRNG(seed)
+        id, t = repeat(1:N, T), repeat(1:T; inner = N)
+        X, Z = randn(rng, T)[t], randn(rng, T)[t]
+        s, u = randn(rng, N)[id] .+ 0.4 .* randn(rng, N * T), randn(rng, N)[id] .+ 0.5 .* randn(rng, N * T)
+        x, z = randn(rng, N * T), randn(rng, N * T)
+        q = z .+ randn(rng, N * T)
+        y = 0.25 .* s .* X .+ 0.3 .* u .* Z .+ x .+ q .+ randn(rng, N * T) .+ randn(rng, N)[id]
+        for k in (N + 1):(N * T)
+            y[k] += 0.57 * y[k - N]
+        end
+        ok = rand(rng, N * T) .>= drop
+        return map(v -> v[ok], (; id, t, X, Xs = -3.4 .* X, Z, s, u, x, z, q, y))
+    end
+    "x at (i, t + k), NaN where that row is absent"
+    function shift(d, x, k)
+        at = Dict(zip(zip(d.id, d.t), x))
+        return [get(at, (i, p + k), NaN) for (i, p) in zip(d.id, d.t)]
+    end
+end
+
+@testitem "t-LAHR: the error of the absorption is not a synthetic regressor" tags = [:core, :tlahr] begin
+    using LinearAlgebra, StableRNGs
+    rng = StableRNG(1)
+    A = randn(rng, 30, 3)
+    # a fourth column spanned by the others up to 1e-13: a leverage of its own would be noise
+    des = PanelLocalProjections._ikdesign(hcat(A, A * [1.0, -2.0, 0.5] .+ 1e-13 .* randn(rng, 30)))
+    @test des.h ≈ diag(A * inv(A'A) * A') rtol = 1e-10
+    # but a regressor nearly collinear, at 1e-6, is one
+    B = hcat(A, A * [1.0, -2.0, 0.5] .+ 1e-6 .* randn(rng, 30))
+    @test sum(PanelLocalProjections._ikdesign(B).h) ≈ 4 rtol = 1e-8
+end
+
+@testitem "t-LAHR: degrees of freedom with a period of leverage near one" tags = [:core, :tlahr] begin
+    using LinearAlgebra
+    x = [1.0, 9.321411197670516e-5, -0.00014040330206729494, 0.00016861513811923718, 3.8074042143539602e-6]
+    r = panellp(@formula(leads(y) ~ 0 + x), (; id = ones(Int, 5), t = 1:5, x, y = [2.0, 0.3, 0.2, -0.5, 0.4]);
+        id = :id, time = :t, horizon = 0)
+    ν = setprecision(BigFloat, 128) do
+        xb = BigFloat.(x)
+        M = I - xb * xb' / dot(xb, xb)
+        G = M * Diagonal((xb / dot(xb, xb)) ./ sqrt.(diag(M)))
+        Float64(tr(G'G)^2 / sum(abs2, G'G))
+    end
+    @test vcov(TLAHR(), r).df[1][1] ≈ ν rtol = 1e-6
+end
+
+@testitem "t-LAHR: owners and exposures do not depend on labels, spelling or excluded rows" tags = [:core, :tlahr] setup = [Gaps] begin
+    using .Gaps: panel, shift
+    d = panel(3)
+    kw = (; id = :id, time = :t)
+    function inference(f, d, term; h = 0, horizon = h:h, kws...)
+        r = panellp(f, d; kw..., horizon, kws...)
+        cv = vcov(TLAHR(), r)
+        j = findfirst(==(term), coefnames(r))
+        k = h - first(horizon) + 1
+        return [sqrt(cv.V[k][j, j]), cv.df[k][j]]
+    end
+    # s & X and s & Z share an exposure, but only X has another one (u): each has the
+    # inference of its own synthetic regression, whichever is the shock
+    f = @formula(leads(y) ~ s & X + s & Z + u & X + fe(t))
+    for nm in ("s & X", "s & Z")
+        own = inference(f, d, nm; shock = nm)
+        for shock in ("s & X", "s & Z", ["s & X", "s & Z"])
+            @test inference(f, d, nm; shock) ≈ own rtol = 1e-10
+        end
+    end
+    # the lag of the shock written with a pre-built lagged exposure, or added
+    dl = merge(d, (; sl = shift(d, d.s, -1)))
+    @test inference(@formula(leads(y) ~ s & X + u & X + lags(y, 1) + sl & lags(X, 1) + fe(id) + fe(t)), dl,
+        "sl & L1.X"; shock = "s & X") ≈
+          inference(@formula(leads(y) ~ s & X + u & X + fe(id) + fe(t)), dl, "L1.(s & X)";
+        shock = "s & X", estimator = LagAugmented(ConstantLags(1))) rtol = 1e-8
+    # u_{t+1} X_t is an exposure of X_t, as a path term or as a pre-built column
+    du = merge(d, (; u1 = shift(d, d.u, 1)))
+    @test inference(@formula(leads(y) ~ s & X + leads(u & lags(X, 1)) + fe(id) + fe(t)), du, "s & X"; h = 1,
+        shock = "s & X") ≈
+          inference(@formula(leads(y) ~ s & X + u1 & X + fe(id) + fe(t)), du, "s & X"; h = 1, shock = "s & X") rtol = 1e-8
+    # two series proportional in the rows of the regression only
+    keep = d.t .> 8
+    db = merge(d, (; Xb = ifelse.(keep, d.Xs, 2 .* d.X)))
+    g = @formula(leads(y) ~ s & X + u & Xb + x + fe(id) + fe(t))
+    @test inference(g, db, "s & X"; shock = "s & X", subset = keep) ≈
+          inference(g, map(v -> v[keep], db), "s & X"; shock = "s & X") rtol = 1e-10
+    # nested lags across absent rows, in the criterion and in the variance
+    a = @formula(leads(y) ~ lags(lags(s, 2:2) & lags(X, 2:2), 1) + x + fe(id) + fe(t))
+    b = @formula(leads(y) ~ lags(s, 3:3) & lags(X, 3:3) + x + fe(id) + fe(t))
+    na, nb = "L1.(L2.s & L2.X)", "L3.s & L3.X"
+    est = LagAugmented(ICLags(pmax = 3))
+    ra, rb = panellp(a, d; kw..., horizon = 3, shock = na, estimator = est),
+    panellp(b, d; kw..., horizon = 3, shock = nb, estimator = est)
+    @test ra.lags.periods == rb.lags.periods && ra.lags.ic ≈ rb.lags.ic
+    @test inference(a, d, na; h = 1, horizon = 0:1, shock = na, estimator = LagAugmented(ConstantLags(1))) ≈
+          inference(b, d, nb; h = 1, horizon = 0:1, shock = nb, estimator = LagAugmented(ConstantLags(1))) rtol = 1e-8
+end
+
+@testitem "LagAugmented: a lag shared by two columns enters at its lowest order" tags = [:core, :tlahr, :lpiv] setup = [Gaps] begin
+    using .Gaps: panel
+    d = panel(5)
+    kw = (; id = :id, time = :t)
+    est = LagAugmented(CappedLags(2))
+    same(r, s, nm, h) = coef(r, h)[findfirst(==(nm), coefnames(r))] ≈ coef(s, h)[findfirst(==(nm), coefnames(s))] &&
+                        nobs(r, h) == nobs(s, h)
+    # lag 2 of z is lag 1 of the instrument L1.z: at h = 1, with one lag, it is needed
+    f = @formula(leads(y) ~ (q ~ z + lags(z, 1)) + x + fe(id) + fe(t))
+    r = panellp(f, d; kw..., horizon = 0:3, estimator = est)
+    byhand = panellp(@formula(leads(y) ~ (q + lags(q, 1) ~ z + lags(z, 1:2)) + x + lags(y, 1) + fe(id) + fe(t)), d;
+        kw..., horizon = 1:1, shock = "q")
+    @test same(r, byhand, "q", 1)
+    @test same(r, panellp(f, d; kw..., horizon = 1:1, estimator = est), "q", 1)
+    @test vcov(vcov(Clustered(:unit), r), 1)[1, 1] ≈ vcov(vcov(Clustered(:unit), byhand), 1)[1, 1]
+    # the same for two shocks, x and its first lag
+    g = @formula(leads(y) ~ x + lags(x, 1) + z + fe(id) + fe(t))
+    r = panellp(g, d; kw..., horizon = 0:3, shock = ["x", "L1.x"], estimator = est)
+    byhand = panellp(@formula(leads(y) ~ x + lags(x, 1:2) + z + lags(y, 1) + fe(id) + fe(t)), d; kw..., horizon = 1:1, shock = "x")
+    for nm in ("x", "L1.x")
+        @test same(r, byhand, nm, 1)
+        @test same(r, panellp(g, d; kw..., horizon = 1:1, shock = ["x", "L1.x"], estimator = est), nm, 1)
+    end
+end
+
+@testitem "IV: an endogenous regressor dominated by a control is judged on what is left of it" tags = [:core, :lpiv] begin
+    # orthogonal ±1 columns: x is the control c plus 5e-5 times v, so the regressions on x and
+    # on v are the same one in other units
+    t = collect(1:32)
+    c, z, u, e = ([isodd(j ÷ k) ? 1.0 : -1.0 for j in t] for k in (1, 2, 4, 8))
+    fit(v) = panellp.((@formula(y ~ (x ~ z) + c), @formula(y ~ (v ~ z) + c)),
+        Ref((; id = ones(Int, 32), t, c, z, v, x = c .+ 5e-5 .* v, y = z .+ e)); id = :id, time = :t, horizon = 0)
+    # a first-stage partial R² of 2.5e-9: not identified, instead of a coefficient of 4e8
+    @test_throws "underidentified" fit(u .+ 5e-5 .* z)
+    # a strong instrument: the same regression, with the first-stage diagnostics
+    rx, rv = fit(u .+ z)
+    @test 5e-5 * coef(rx, 0)[2] ≈ coef(rv, 0)[2] rtol = 1e-8
+    @test firststage(rx; vcov = Robust()).kpF[1] ≈ firststage(rv; vcov = Robust()).kpF[1] rtol = 1e-6
+end
+
+@testitem "LagAugmented IV: a redundant added lag needs no instrument" tags = [:core, :tlahr, :lpiv] setup = [Gaps] begin
+    using .Gaps: panel, shift
+    d = panel(7)
+    d = merge(d, (; twice = 2 .* shift(d, d.q, -1), z2 = d.z .* d.x))
+    kw = (; id = :id, time = :t)
+    est = LagAugmented(CappedLags(1))
+    function same(f, byhand, nm; shock)
+        r = panellp(f, d; kw..., horizon = 0:1, shock, estimator = est)
+        s = panellp(byhand, d; kw..., horizon = 1:1, shock)
+        a, b = findfirst(==(nm), coefnames(r)), findfirst(==(nm), coefnames(s))
+        return r.fits[2].status === :ok && nobs(r, 1) == nobs(s, 1) && coef(r, 1)[a] ≈ coef(s, 1)[b] &&
+               vcov(vcov(Clustered(:unit), r), 1)[a, a] ≈ vcov(vcov(Clustered(:unit), s), 1)[b, b] &&
+               firststage(r; vcov = Robust()).kpF[2] ≈ firststage(s; vcov = Robust()).kpF[1]
+    end
+    # spanned by a control, a multiple of it
+    @test same(@formula(leads(y) ~ (q ~ z) + twice + lags(z, 1) + fe(id)),
+        @formula(leads(y) ~ (q ~ z) + twice + lags(z, 1) + lags(y, 1) + fe(id)), "q"; shock = "q")
+    # spanned by the endogenous regressors: L1.q = q − D.q
+    @test same(@formula(leads(y) ~ (q + firstdiff(q) ~ z + z2) + fe(id)),
+        @formula(leads(y) ~ (q + firstdiff(q) + lags(firstdiff(q), 1) ~ z + z2 + lags(z, 1) + lags(z2, 1)) + lags(y, 1) + fe(id)),
+        "q"; shock = ["q", "D.q"])
+end
+
+@testitem "Driscoll–Kraay: more lags than observed periods" tags = [:core, :vcov] begin
+    using StableRNGs, Statistics
+    rng = StableRNG(4)
+    ts = [1, 4, 5]                                 # two periods absent for every unit
+    id, t = repeat(1:16; inner = 3), repeat(ts; outer = 16)
+    x = randn(rng, 48)
+    y = 0.4 .* x .+ randn(rng, 48)
+    r = panellp(@formula(y ~ x + fe(id)), (; id, t, x, y); id = :id, time = :t, horizon = 0)
+    w(v) = v .- [mean(v[id .== i]) for i in id]
+    s = [sum((w(x) .* (w(y) .- w(x) .* coef(r, 0)[1]))[t .== p]) for p in ts]
+    # Bartlett weights 1 − |a − b|/(m + 1) at the dates `at`
+    V(m, at) = sum(max(0, 1 - abs(at[i] - at[j]) / (m + 1)) * s[i] * s[j] for i in 1:3, j in 1:3) / sum(abs2, w(x))^2
+    dk(m; kw...) = vcov(DriscollKraaySE(m; ssc = :none, kw...), r).V[1][1, 1]
+    for m in 1:4
+        @test dk(m) ≈ V(m, ts) rtol = 1e-10
+    end
+    # at most the longest lag between two periods of the sample: 4 by calendar, 2 by position
+    # (reghdfe and xtlp, which lag by position, stop at T − 1 too)
+    @test dk(9) == dk(4)
+    @test dk(9; timelags = :position) == dk(2; timelags = :position)
+    @test dk(2; timelags = :position) ≈ V(2, 1:3) rtol = 1e-10
+end
+
+@testitem "`- 1` in the formula removes the intercept" tags = [:core, :formula, :lpiv] begin
+    using StableRNGs
+    rng = StableRNG(8)
+    id, t = repeat(1:20, inner = 15), repeat(1:15, 20)
+    x, w, z = randn(rng, 300), 1 .+ randn(rng, 300), randn(rng, 300)
+    d = (; id, t, x, w, z, q = z .+ randn(rng, 300), y = 3 .+ x .+ randn(rng, 300), g = mod1.(id, 4))
+    fit(f; kw...) = panellp(f, d; id = :id, time = :t, horizon = 0:1, kw...)
+    # each formula against the same one written with `0 +`: names, order and numbers
+    for (f, g, shock) in ((@formula(leads(y) ~ x - 1), @formula(leads(y) ~ 0 + x), "x"),
+        (@formula(leads(y) ~ x + w - 1), @formula(leads(y) ~ 0 + x + w), "x"),
+        (@formula(leads(y) ~ x - 1 + w), @formula(leads(y) ~ 0 + x + w), "x"),
+        (@formula(leads(y) ~ x * w - 1), @formula(leads(y) ~ 0 + x * w), "x"),
+        (@formula(leads(y) ~ x + x & w + lags(x, 1:2) - 1), @formula(leads(y) ~ 0 + x + x & w + lags(x, 1:2)), "x"),
+        (@formula(leads(y) ~ x + w + fe(g) & fe(t) - 1), @formula(leads(y) ~ x + w + fe(g) & fe(t)), "x"),
+        (@formula(leads(y) ~ (q ~ z) + w - 1), @formula(leads(y) ~ 0 + (q ~ z) + w), "q"))
+        r, s = fit(f; shock), fit(g; shock)
+        @test r.coefnames == s.coefnames && !("(Intercept)" in r.coefnames)
+        @test all(coef(r, h) == coef(s, h) for h in 0:1)
+    end
+    # by hand
+    @test coef(fit(@formula(leads(y) ~ x - 1)), 0) ≈ [sum(x .* d.y) / sum(abs2, x)]
+    # inside a function, `- 1` is arithmetic; `x - w` is one regressor
+    @test fit(@formula(leads(y) ~ x + exp(w - 1))).coefnames == ["(Intercept)", "x", "exp(w - 1)"]
+    @test fit(@formula(leads(y) ~ (x - w))).coefnames == ["(Intercept)", "x - w"]
+    # an instrument side has no intercept to remove
+    @test_throws "a constant cannot be an instrument" fit(@formula(leads(y) ~ (q ~ z - 1) + w))
+end
+
 @testitem "firststage leaves out an endogenous regressor that the exogenous ones span" tags = [:core, :lpiv] setup = [PLPSupport] begin
     using .PLPSupport: fixture
     using StatsModels

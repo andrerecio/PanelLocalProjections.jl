@@ -265,11 +265,11 @@ end
 
 Exogenous regressors in formula order (StatsModels orders main effects before
 interactions), the absorbed fixed effects, the intercept request (`:default`, `:yes` for
-`1 +`, `:no` for `0 +` / `-1`), and the instrumental-variable block `(endo ~ inst)` as
+`1 +`, `:no` for `0 +`, `-1 +` or `… - 1`), and the instrumental-variable block `(endo ~ inst)` as
 (endogenous terms, excluded-instrument terms), or `nothing`.
 """
 function _rewrite_rhs(rhs)
-    terms = rhs isa Tuple ? rhs : (rhs,)
+    terms = _rhsterms(rhs)
     regs = Any[]
     fes = FETerm[]
     intercept = :default
@@ -308,6 +308,22 @@ function _rewrite_rhs(rhs)
     return regs, fes, intercept, iv
 end
 
+# The terms of a sum. `@formula` reads `x + w - 1` as a call of `-` on all that precedes
+# the 1, which would be a single regressor; it is the sum with the term −1 (no intercept),
+# as in R. The operators under that call are recorded as calls too, and are applied here;
+# `~` then orders the terms as in any formula.
+_rhsterms(rhs) = (StatsModels.ConstantTerm(0) ~ Tuple(_sumterms(rhs))).rhs
+_sumterms(ts::Tuple) = reduce(vcat, map(_sumterms, ts); init = Any[])
+function _sumterms(t)
+    (t isa StatsModels.FunctionTerm && t.f === (-) && length(t.args) == 2 &&
+     t.args[2] isa StatsModels.ConstantTerm && t.args[2].n == 1) || return Any[t]
+    return push!(_sumterms(_applyops(t.args[1])), StatsModels.ConstantTerm(-1))
+end
+function _applyops(t)
+    (t isa StatsModels.FunctionTerm && any(f -> t.f === f, (+, &, *, ~))) || return t
+    return t.f(map(_applyops, t.args)...)
+end
+
 # Whether a term contains a path term, `leads(x)` without a range.
 _haspath(t::LeadsTerm) = t.leads === nothing || _haspath(t.term)
 _haspath(t::Union{LagsTerm, FirstDiffTerm}) = _haspath(t.term)
@@ -321,7 +337,7 @@ _haspath(t) = false
 function _rewrite_iv(t::StatsModels.FormulaTerm)
     function side(x, what)
         out = Any[]
-        for c in (x isa Tuple ? x : (x,))
+        for c in _rhsterms(x)
             c isa StatsModels.ConstantTerm && throw(ArgumentError(
                 "a constant cannot be $what in (endo ~ inst): the intercept, when there is " *
                 "one, is an exogenous regressor of both stages"))

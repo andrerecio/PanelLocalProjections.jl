@@ -38,7 +38,11 @@ synthetic(r, 4)                                             # the synthetic seri
 [`LagAugmented`](@ref) adds, at each horizon, ``p(h)`` lags of the outcome and of every
 shock column (named `L1.y`, `L1.(s & X)`, …). A lag already among the regressors is not
 added again, whatever its name: columns are compared numerically, so with the shocks
-`s & lags(X, 0:2)` the lag of `s & L0.X` is `s & L1.X`. The leads of a path term
+`s & lags(X, 0:2)` the lag of `s & L0.X` is `s & L1.X`. The comparison is on the rows where
+the lag is defined: a column with values elsewhere too (a lag with its gaps filled in) stands
+for the lag, and keeps those rows. A column that is a lag of two
+shocks (or of two instruments: lag 2 of `z` is lag 1 of `L1.z`) enters from the lower of the
+two orders on. The leads of a path term
 (`leads(x)`) do not count, since they are not in the regression of every horizon. A lag
 that the formula's columns span is left out of the regression, without a warning: with
 `lags(y, 1:2)` in the formula,
@@ -71,7 +75,8 @@ The paper chooses ``\hat p`` on the synthetic time series (fn 11; supplement B.1
 criterion with penalty in ``(NT)^{-1}`` over-fits, because redundant lags improve the fit
 at the rate ``T^{-1}``. The paper leaves several details open; `ICLags()` pins them:
 
-- the "panel VAR(p)" is the ``h = 0`` regression of the outcome on the formula's
+- the "panel VAR(p)" is the ``h = 0`` regression of the outcome (the variable of the table
+  above: ``y`` itself for `anchor(y, z)`) on the formula's
   right-hand side (with the contemporaneous shock) and ``p`` of its own lags, with the
   formula's fixed effects: B.3 adds one parameter per lag, the lag of ``\bar Y``
   (`vars = :outcome_and_shock` also adds the shock's lags, with penalty
@@ -90,22 +95,26 @@ at the rate ``T^{-1}``. The paper leaves several details open; `ICLags()` pins t
 - ``\mathrm{IC}(p) = \log\hat\sigma^2(p) + k(p)\,g``, with ``k(p)`` the lags candidate
   ``p`` adds to the regression, ``g = 2/T`` (AIC) or ``\log T / T`` (BIC) and ``T`` the
   periods of the ``p = 0`` regression. A lag already in the formula (or spanned by it)
-  adds nothing: candidates that differ only by such lags are the same regression, and
-  ``\hat p`` is the last of them, so writing `lags(y, 1)` in the formula changes neither
-  ``\hat p`` nor ``p(h)``. Other ties go to the smaller ``p``;
+  adds nothing: candidates that differ only by such lags, on the same rows, are the same
+  regression, and ``\hat p`` is the last of them. With `sample = :common`, writing
+  `lags(y, 1)` in the formula therefore does not change ``p(h)``; with the default sample
+  the ``p = 0`` regression loses the first period, ``T`` in the penalty is smaller, and the
+  choice between two close candidates can change. Other ties go to the smaller ``p``;
 - ``p_{\max}`` is not given in the paper. The default is ``\max\{1, \lceil (T -
   H)^{1/3} \rceil\}``, the authors' code's ``p_{\max}`` (``T`` the distinct periods in the
   data, ``H`` the largest horizon): with ``T = 124`` and ``H = 20`` it is 5; the paper's
   applications select up to 4.
 
 The criterion needs the first shock to be an aggregate series times an exposure; for
-other shocks use `ConstantLags` or `CappedLags`.
+other shocks use `ConstantLags` or `CappedLags`. In a panel LP-IV it is that of the reduced
+form, on the rows of the IV regression (where the endogenous regressors are observed too).
 
 ### Sensitivity
 
 On the cross-checks' panels (`fx_tlahr`, `fx_tlahr_unbal`: a first-order design) every
 option of the criterion (`criterion = :bic`, `sample = :common`,
-`vars = :outcome_and_shock`, `pmax` 2 or 6) selects ``\hat p = 1``, as `ICLags()`; on the
+`vars = :outcome_and_shock`, `pmax` 2 or 6), changed alone, selects ``\hat p = 1``, as
+`ICLags()` (together, `vars = :outcome_and_shock` and `pmax = 6` select 6 on `fx_tlahr`); on the
 test suite's AR(2) panel (`ar2panel()` in `test/test_tlahr.jl`: ``N = 200``, ``T = 60``,
 autoregressive coefficients 1.2 and −0.5) every option selects ``\hat p = 2``. What moves
 the inference is the rule. Standard error of the shock, with ``\nu`` in parentheses, at
@@ -113,7 +122,7 @@ the inference is the rule. Standard error of the shock, with ``\nu`` in parenthe
 
 | rule (``p(h)`` for ``h = 0, 1, 2, \dots``) | `fx_tlahr_unbal` | AR(2) panel |
 |---|---|---|
-| `ICLags()`, any option (1, 1, 1, … and 1, 1, 2, 2, …) | .110 (11.9), .207 (11.4), .255 (10.6) | .060 (15.9), .167 (13.4), .263 (13.2) |
+| `ICLags()`, any one option (1, 1, 1, … and 1, 1, 2, 2, …) | .110 (11.9), .207 (11.4), .255 (10.6) | .060 (15.9), .167 (13.4), .263 (13.2) |
 | `CappedLags()` (0, 1, 2, 3, 4, 4, …) | .167 (12.6), .251 (9.3), .311 (5.7) | .229 (16.1), .167 (13.4), .278 (12.9) |
 | `ConstantLags(1)` (1, 1, 1, …) | as `ICLags()` | .060 (15.9), .178 (15.3), .260 (15.0) |
 
@@ -122,7 +131,7 @@ Without a lag at ``h = 0`` (the authors' code) the standard error rises by half 
 persistence of ``y``. At long horizons the code adds ``p_{\max} = 4`` lags each of the
 outcome and of the shock, eight synthetic regressors, and ``\nu`` falls to 5.7. One lag
 where two are needed (`ConstantLags(1)` on the AR(2) panel) moves the standard error at
-``h = 2`` by 7% and raises ``\nu``.
+``h = 2`` by 6% and raises ``\nu``.
 
 ## The variance
 
@@ -165,11 +174,14 @@ to the synthetic regression (supplement B.2). For a shock with weights ``w_i``:
 **The period weights.** B.2 normalises the averages by ``\sum_i \hat s_i^2``, which is
 constant over time on a balanced panel, and does not say what to do when ``\omega_t``
 varies (unbalanced panels, time-varying exposures). When every regressor is an aggregate
-series times the exposure, ``\ddot X_{it} = w_i \bar X_t'``, the block of period ``t`` in the
+series times the exposure, and there are no unit effects (or the panel is balanced and the
+exposure time-invariant), ``\ddot X_{it} = w_i \bar X_t'``: the block of period ``t`` in the
 panel's hat matrix has rank one, and its eigenvalue is the leverage of
 ``\sqrt{\omega_t}\,\bar X_t``: the HC2 variance of the weighted synthetic regression is then
 CR2 clustered by period (Bell & McCaffrey 2002), and ``\nu_k`` its Bell–McCaffrey degrees
-of freedom. A test checks both on an unbalanced panel, to 1e-12. The authors' code uses
+of freedom. A test checks both on an unbalanced panel without fixed effects, to 1e-12. With
+unit effects on an unbalanced panel the block has a higher rank, and the synthetic
+regression is an approximation of it. The authors' code uses
 the unweighted ``\bar X_t``, which gives a period with few units the leverage of a full
 one; `TLAHR(weights = :raw)` reproduces it. On a balanced panel with a time-invariant
 exposure ``\omega_t`` is constant and the two coincide.
@@ -178,18 +190,24 @@ exposure ``\omega_t`` is constant and the two coincide.
 vce(hc2, dfadjust)` (`e(adj_df)`) on the weighted synthetic regression. The standard
 error is the panel's, ``B\,(\sum_t S_t S_t'/d_t)\,B``; it equals that regression's HC2
 standard error only when the panel regression is itself a synthetic regression (every
-regressor an aggregate series times the exposure, on a balanced panel), as in the
+regressor an aggregate series times the exposure, with the condition above on the unit
+effects), as in the
 cross-checks below. With the lagged outcome that `LagAugmented` adds, a unit-level
 regressor, they differ by a few percent (the paper's Remark 1 says "≈").
 
-**Numerics.** ``\tilde X'\tilde X`` is never formed: ``\tilde X`` has a thin SVD, and
-singular values below ``\max(T, K)\,\varepsilon\,\sigma_1`` are dropped (a comment in the
-authors' code notes that ``\bar X'\bar X`` can be near-singular, ``\kappa \approx
-10^{11}``, and that a looser pseudo-inverse then makes the degrees of freedom depend on the
+**Numerics.** ``\tilde X'\tilde X`` is never formed: ``\tilde X``, its columns scaled to unit
+norm, has a thin SVD, and singular values below ``10^{-9}\sigma_1`` are dropped. That is the
+rank tolerance of the regression itself, above the error that the absorption of the fixed
+effects leaves in ``\tilde X`` and far below the near-singular designs that occur in practice
+(a comment in the
+authors' code notes that ``\bar X'\bar X`` can have ``\kappa \approx
+10^{11}``, singular values of ``\bar X`` in a ratio of ``3 \cdot 10^{-6}``, and that a looser
+pseudo-inverse then makes the degrees of freedom depend on the
 truncation rank). With ``U`` its left singular vectors and ``b = a^2/d``, ``\sum\lambda^2 =
 \sum_t b_t^2 d_t^2 + \lVert U' \operatorname{diag}(b)\, U \rVert_F^2 - \sum_t b_t^2 h_t^2``:
 no ``T \times T`` matrix is formed, so the memory is linear in the number of periods
-(daily panels of thousands of periods). A period with leverage one (as many periods as
+(daily panels of thousands of periods). When a period has a leverage near one that
+difference is round-off, and the terms ``t \ne s`` are added one by one. A period with leverage one (as many periods as
 synthetic regressors, without unit effects) makes the variance undefined: NaN, with a
 warning.
 
@@ -224,8 +242,8 @@ through the unit effects, and the lags of the other exposure that `LagAugmented`
 nearly collinear with the shock's own lags. ``\bar X`` is then ill-conditioned and ``\nu`` low: with two lags and a
 time-varying second exposure on the cross-checks' balanced panel, ``\nu`` of the first
 exposure is about 4.9 from ``h = 3`` on, against 6.2–6.8 with the raw exposures and
-8.1–9.6 with that exposure alone (at ``h = 0``, without lags: 11.8, 4.5 and 12.7). These
-intervals err on the wide side. A period whose residualised exposure vanishes (no more
+8.1–9.6 with that exposure alone (at ``h = 0``, without lags: 11.8, 4.5 and 12.7; lags by
+`CappedLags(2)`). A period whose residualised exposure vanishes (no more
 units than exposures, or one exposure common to all units under time effects) has weight
 exactly zero, not a round-off weight.
 
@@ -243,9 +261,10 @@ by up to 4% and 29% (1% and 5% on the balanced panel).
 Every coefficient takes its ``d_t`` and degrees of freedom from one synthetic regression:
 
 - a shock, its own, as in the authors' code (which reports one variance per shock);
-- a lag of a shock (`L1.(s & X)`, however it was added), and a regressor with the same
-  exposure as a shock (`s & L1.X` for the shock `s & X`), the shock's;
-- any other aggregate series times an exposure (e.g. a control `s2 & X`), its own;
+- a lag of a shock (`L1.(s & X)`, however it was added or written), and a lag or lead of its
+  aggregate series times its exposure (`s & L1.X` for the shock `s & X`), the shock's;
+- any other aggregate series times an exposure (a control `s2 & X`, or `s & Z` with the
+  shock's exposure and another series), its own;
 - every other coefficient (outcome lags, unit-level controls), the first shock's.
 
 Writing ``z^{(j)}_t = (B S_t)_j / \sqrt{d^{(c(j))}_t}`` for coefficient ``j`` with owner
@@ -265,11 +284,11 @@ defined for `SplitPanelJackknife` results.
 B.2 averages the whole regressor vector, so each regressor enters the synthetic regression
 and takes up leverage there, unit-level controls included, although the panel identifies
 their coefficients from cross-sectional variation. Irrelevant controls therefore widen
-the refined intervals. On `fx_tlahr` with one lag, twenty columns of noise raise the
-shock's refined standard error by about two thirds, at ``h = 0`` (0.096 to 0.158) and at
-``h = 4`` (0.256 to 0.421), and lower ``\nu`` at ``h = 4`` from 10.4 to 7.5, while the
-coefficient and the CR0 standard error do not move. Include the controls the specification needs, no more;
-`TLAHR(refine = false)` does not depend on them.
+the refined intervals. On `fx_tlahr` with one lag, twenty columns of standard normal noise
+(`StableRNG(1)`) raise the shock's refined standard error by 59% at ``h = 0`` (0.095 to
+0.152) and by 74% at ``h = 4`` (0.256 to 0.445), and lower ``\nu`` at ``h = 4`` from 10.4 to
+6.9, while the coefficient and the CR0 standard error move by at most 1%. Include the controls the
+specification needs, no more; `TLAHR(refine = false)` hardly depends on them.
 
 ## The synthetic series
 
@@ -354,7 +373,7 @@ from the paper. A reduced version (``N = 200``, 300 replications) runs in the te
   The paper's weights agree with theirs where ``\omega_t`` is constant (above).
 - **Stata.** `reghdfe` reproduces the lag-augmented two-way regression and its
   time-clustered variance (CR1, with the observation, cluster and degrees-of-freedom
-  counts), within 2e-14 (the unbalanced panel's standard errors within 5e-12). On the
+  counts), within 3e-14 (the unbalanced panel's standard errors within 5e-12). On the
   synthetic regression (aggregate regressors, a balanced panel: ``s \equiv 1`` with unit
   effects, and ``\hat s_i`` with unit and time effects), `regress …, noconstant vce(hc2,
   dfadjust)` reproduces `TLAHR()`'s standard errors and degrees of freedom, and
