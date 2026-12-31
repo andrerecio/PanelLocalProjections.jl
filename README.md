@@ -322,6 +322,62 @@ far more after currency crises. The figure comes from
 [replication page](https://andrearecine.me/PanelLocalProjections.jl/stable/replication/mss2026/)
 covers all four applications and the choices the published numbers depend on.
 
+### The same data with other methods
+
+**Cumulative-difference OLS** (Ugarte-Ruiz 2026) takes the long difference of log GDP and
+estimates no country effect, so it has no Nickell bias to correct:
+
+```julia
+# growth in half-year t; CDOLS checks that the first lag of the shock is a regressor, so the
+# index enters as it is and `scale = 7` gives the moderate crisis
+rr.growth = rr.f0LNGDP - rr.l1LNGDP
+rr_cd = panellp(@formula(cumul(growth) ~ CRISIS + l1CRISIS + l2CRISIS + l3CRISIS + l4CRISIS +
+                    (l1LNGDP - l2LNGDP) + (l2LNGDP - l3LNGDP) + (l3LNGDP - l4LNGDP) +
+                    fe(halfyear)),
+                rr; id = :COUNTDUMS, time = :halfyear, horizon = 10, estimator = CDOLS())
+summarize(rr_cd, Clustered(:unit; ssc = :none); scale = 7)
+
+# validate = false: here the response is built from l1GRRT_WB, which is also a regressor
+cs_cd = panellp(@formula(cumul(lags(cf1GRRT_WB, 1) - l1GRRT_WB) ~ CRISIS + l1CRISIS +
+                    l2CRISIS + l3CRISIS + l4CRISIS + l1GRRT_WB + l2GRRT_WB + l3GRRT_WB +
+                    l4GRRT_WB),
+                cs; id = :cntyNUM, time = :obs, horizon = 1:10,
+                estimator = CDOLS(validate = false))
+summarize(cs_cd, Clustered(:unit; ssc = :none))
+```
+
+**Other variances** need no new estimation. Here are two that allow for dependence across
+countries, for comparison with the clustering by country:
+
+```julia
+# clustered by period (CR0): the variance formula of t-LAHR, but not t-LAHR inference here (below)
+summarize(rr_fe, TLAHR(refine = false))
+summarize(rr_fe, DriscollKraaySE())
+```
+
+![Top: responses by cumulative-difference OLS, with the fixed-effects and split-panel jackknife responses. Bottom: the fixed-effects responses with bands clustered by country, clustered by period and with Driscoll–Kraay standard errors](docs/src/assets/mss_crises_methods.png)
+
+At the horizons of the table above, with the standard errors of the FE estimate under each
+variance:
+
+| Application | `h` | CD-OLS | FE | by country | by period (CR0) | Driscoll–Kraay |
+|---|---|---|---|---|---|---|
+| Romer & Romer (2017) | 7 half-years | −5.438 (1.783) | −5.432 | 1.491 | 1.546 | 1.835 |
+| Cerra & Saxena (2008) | 10 years | −5.693 (1.258) | −4.507 | 0.936 | 0.802 | 0.930 |
+
+- CD-OLS is close to FE after financial distress, and between FE and SPJ after currency
+  crises, where it reproduces Figure 9 of Ugarte-Ruiz (2026). It assumes that countries do not
+  differ in trend growth or in how often crises hit them (see
+  [its page](https://andrearecine.me/PanelLocalProjections.jl/stable/methods/cdols/)).
+- The bands clustered by period are **not validated t-LAHR inference**. Almuzara & Sancibrián
+  (2026) prove it for an *aggregate* shock, alone or times an exposure; a crisis is dated
+  country by country, and `TLAHR()`, with the small-sample refinement, is not defined for it.
+  Their result also needs at least `h` lags of the outcome and of the shock, or fewer if the
+  dynamics are a low-order VAR: four may not be enough at `h` = 7 and 10, and this variance
+  ignores the serial correlation that is left. With only 27 to 36 years in Cerra–Saxena and no
+  small-sample correction, its narrower bands there are not evidence of a more precise
+  estimate. For t-LAHR on an aggregate shock, see the next example.
+
 Data: files `empirical_RR_f4_lngdp_1980.csv` and `empirical_CS_f3.csv` of the replication
 package of Mei, Sheng & Shi (2026),
 [metricshilab/panel-lp-replication](https://github.com/metricshilab/panel-lp-replication)
@@ -371,8 +427,14 @@ Data: BEA Regional Economic Accounts; Board of Governors of the Federal Reserve 
 ## Conventions
 
 Leads, lags and differences are always computed on the (unit, calendar period) grid, so
-gaps in a unit's time series are respected and nothing is shifted by row position. Every
-convention on which reference implementations disagree is an explicit option, and each
+gaps in a unit's time series are respected and nothing is shifted by row position.
+
+Each horizon is estimated on all the rows where its own response and regressors are
+defined, so the number of observations changes with `h` (`nobspath(r)`), usually falling as
+`h` grows. `sample = :common` keeps the same rows at every horizon, those defined at all of
+them.
+
+Every convention on which reference implementations disagree is an explicit option, and each
 is cross-checked against the reference that uses it: degrees-of-freedom factors,
 singleton handling, two-way demeaning, the Driscoll–Kraay bandwidth and lag ordering, the
 split-panel rule and critical values. The references are the Stata commands `xtlp`,

@@ -41,6 +41,12 @@ re-baseline with `ado_manifest.py`.
 Built-ins used: `regress … vce(hc2, dfadjust)` (per-coefficient Bell–McCaffrey df in
 `e(adj_df)`), `xtreg, fe`, `lpirf`.
 
+## Rustata
+
+rustata-cli 0.2.0-beta.10 (MIT or Apache-2.0; `/Applications/Rustata.app`), a beta, added on
+2026-12-31. `crosscheck/run_rustata.py` runs it offline on the ado-files above. No committed
+output comes from it.
+
 ## R
 
 R 4.5.3 (2026-03-11): fixest 0.14.0, sandwich 3.1.1, data.table 1.18.2.1, pracma 2.4.6,
